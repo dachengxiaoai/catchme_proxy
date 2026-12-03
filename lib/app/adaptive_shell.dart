@@ -1,0 +1,465 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/models/proxy_models.dart';
+import '../core/state/app_controller.dart';
+import '../features/commercial_v2/store_v2_page.dart';
+import '../features/connections/connections_page.dart';
+import '../features/dashboard/dashboard_page.dart';
+import '../features/profiles/import_modal_sheet.dart';
+import '../features/profiles/profiles_page.dart';
+import '../features/proxies/proxies_page.dart';
+import '../features/rules_settings/settings_page.dart';
+import 'theme/skin_tokens.dart';
+
+/// 四端自适应旗舰应用外壳：
+/// - 桌面宽屏 (Windows / macOS / 平板横屏 >= 760px)：毛玻璃左侧导航栏 + 顶部皮肤/形态快捷栏
+/// - 移动竖屏 (iOS / Android < 760px)：顶部灵动状态胶囊栏 + 底部悬浮毛玻璃胶囊导航栏
+class AdaptiveProxyShell extends ConsumerStatefulWidget {
+  const AdaptiveProxyShell({super.key});
+
+  @override
+  ConsumerState<AdaptiveProxyShell> createState() => _AdaptiveProxyShellState();
+}
+
+class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
+  int _activeIndex = 0;
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          width: 420,
+          duration: const Duration(milliseconds: 2300),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          content: Text(message, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
+      );
+  }
+
+  void _openImportDialog(SkinPalette palette) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => ImportModalSheet(
+        palette: palette,
+        onShowToast: _showToast,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final appState = ref.watch(appControllerProvider);
+    final ctrl = ref.read(appControllerProvider.notifier);
+    final palette = SkinPalette.of(appState.skin);
+
+    final navDestinations = [
+      (Icons.bolt_rounded, '加速仪表盘', '加速'),
+      (Icons.public_rounded, '全协议节点', '节点'),
+      (Icons.layers_rounded, '订阅与扫码', '订阅'),
+      (Icons.timeline_rounded, '实时连接流', '连接'),
+      (Icons.shield_outlined, '防泄漏设置', '设置'),
+      if (appState.edition == ProductEdition.v2Commercial)
+        (Icons.workspace_premium_rounded, '会员套餐库', '会员'),
+    ];
+
+    final safeIdx = _activeIndex >= navDestinations.length ? 0 : _activeIndex;
+
+    final Widget activePage = switch (safeIdx) {
+      0 => DashboardPage(
+          palette: palette,
+          onJumpToProxies: () => setState(() => _activeIndex = 1),
+          onJumpToStore: () => setState(() => _activeIndex = 5),
+          onShowToast: _showToast,
+        ),
+      1 => ProxiesPage(palette: palette, onShowToast: _showToast),
+      2 => ProfilesPage(
+          palette: palette,
+          onOpenImportModal: () => _openImportDialog(palette),
+          onShowToast: _showToast,
+        ),
+      3 => ConnectionsPage(palette: palette, onShowToast: _showToast),
+      4 => SettingsPage(palette: palette, onShowToast: _showToast),
+      _ => StoreV2Page(palette: palette, onShowToast: _showToast),
+    };
+
+    return Scaffold(
+      backgroundColor: palette.bgPrimary,
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(-0.75, -0.8),
+            radius: 1.3,
+            colors: [
+              palette.accentGlow,
+              palette.bgPrimary,
+              palette.bgSecondary,
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isDesktop = constraints.maxWidth >= 760;
+
+              if (isDesktop) {
+                return Row(
+                  children: [
+                    // 左侧桌面端毛玻璃导航栏
+                    Container(
+                      width: 244,
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: palette.bgPrimary.withValues(alpha: 0.72),
+                        border: Border(right: BorderSide(color: palette.borderSubtle)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  gradient: palette.brandGradient,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(Icons.bolt_rounded, color: Colors.white, size: 22),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '你追我呀',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w900,
+                                        color: palette.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      'sing-box 全协议内核',
+                                      style: TextStyle(fontSize: 11, color: palette.textMuted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 22),
+                          ...List.generate(navDestinations.length, (i) {
+                            final item = navDestinations[i];
+                            final selected = safeIdx == i;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: GestureDetector(
+                                onTap: () => setState(() => _activeIndex = i),
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 180),
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                    decoration: BoxDecoration(
+                                      gradient: selected ? palette.brandGradient : null,
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          item.$1,
+                                          size: 19,
+                                          color: selected ? Colors.white : palette.textMuted,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Text(
+                                          item.$2,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                            color: selected ? Colors.white : palette.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                          const Spacer(),
+                          // 皮肤快速切换器
+                          _SkinSwitcherStrip(
+                            palette: palette,
+                            currentSkin: appState.skin,
+                            onSelectSkin: ctrl.setSkin,
+                          ),
+                          const SizedBox(height: 10),
+                          // V1 / V2 形态切换开关
+                          GestureDetector(
+                            onTap: () {
+                              final next = appState.edition == ProductEdition.v1Standalone
+                                  ? ProductEdition.v2Commercial
+                                  : ProductEdition.v1Standalone;
+                              ctrl.setEdition(next);
+                              _showToast(
+                                next == ProductEdition.v2Commercial
+                                    ? '已开启 V2 商业面板融合扩展视图'
+                                    : '已切换回 V1 纯净通用客户端模式',
+                              );
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              decoration: BoxDecoration(
+                                color: palette.surfaceGlass,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: palette.borderSubtle),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    appState.edition == ProductEdition.v1Standalone
+                                        ? '当前：V1 工具版'
+                                        : '当前：V2 商业版',
+                                    style: TextStyle(fontSize: 11, color: palette.textMuted),
+                                  ),
+                                  Icon(Icons.swap_horiz_rounded, size: 15, color: palette.accentPrimary),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: palette.brandGradient,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: ElevatedButton.icon(
+                              onPressed: () => _openImportDialog(palette),
+                              icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
+                              label: const Text(
+                                '导入订阅 / 扫码识图',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.transparent,
+                                shadowColor: Colors.transparent,
+                                padding: const EdgeInsets.symmetric(vertical: 13),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // 右侧主内容滚动区
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(26),
+                        child: activePage,
+                      ),
+                    ),
+                  ],
+                );
+              }
+
+              // 移动端视图：顶部灵动岛风胶囊顶栏 + 悬浮底部毛玻璃导航栏
+              return Stack(
+                children: [
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '你追我呀',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.78),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: appState.connected ? const Color(0xFF10B981) : Colors.grey,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    appState.connected
+                                        ? 'VPN · ${(appState.downSpeedKB / 1024).toStringAsFixed(1)} MB/s'
+                                        : 'VPN 待命',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                IconButton(
+                                  tooltip: '切换主题皮肤',
+                                  onPressed: () {
+                                    final nextIdx = (appState.skin.index + 1) % AppSkin.values.length;
+                                    ctrl.setSkin(AppSkin.values[nextIdx]);
+                                  },
+                                  icon: Icon(Icons.palette_outlined, size: 20, color: palette.textPrimary),
+                                ),
+                                GestureDetector(
+                                  onTap: () => _openImportDialog(palette),
+                                  child: Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      gradient: palette.brandGradient,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(Icons.add_rounded, color: Colors.white, size: 18),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                          child: activePage,
+                        ),
+                      ),
+                    ],
+                  ),
+                  // 底部悬浮毛玻璃胶囊导航栏
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: 12,
+                    child: GlassCard(
+                      palette: palette,
+                      borderRadius: 26,
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                      child: Row(
+                        children: List.generate(navDestinations.length, (i) {
+                          final item = navDestinations[i];
+                          final selected = safeIdx == i;
+                          return Expanded(
+                            child: GestureDetector(
+                              onTap: () => setState(() => _activeIndex = i),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                decoration: BoxDecoration(
+                                  gradient: selected ? palette.brandGradient : null,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      item.$1,
+                                      size: 19,
+                                      color: selected ? Colors.white : palette.textMuted,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      item.$3,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                        color: selected ? Colors.white : palette.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SkinSwitcherStrip extends StatelessWidget {
+  final SkinPalette palette;
+  final AppSkin currentSkin;
+  final ValueChanged<AppSkin> onSelectSkin;
+
+  const _SkinSwitcherStrip({
+    required this.palette,
+    required this.currentSkin,
+    required this.onSelectSkin,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: palette.surfaceGlass,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.borderSubtle),
+      ),
+      child: Row(
+        children: AppSkin.values.map((skin) {
+          final active = skin == currentSkin;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => onSelectSkin(skin),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                decoration: BoxDecoration(
+                  gradient: active ? palette.brandGradient : null,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Text(
+                  skin.label.substring(0, 2),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? Colors.white : palette.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}

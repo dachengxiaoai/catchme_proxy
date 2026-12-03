@@ -1,0 +1,540 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import '../models/proxy_models.dart';
+
+/// 编译选项：控制桌面端/移动端差异化参数、离线规则集目录与 DNS 防泄漏策略
+class CompilerOptions {
+  final InboundMode inboundMode;
+  final RoutingMode routingMode;
+  final bool fakeIpEnabled;
+  final bool allowLan;
+  final int mixedPort;
+  final int clashApiPort;
+  final String clashApiSecret;
+  final bool isMobilePlatform;
+  final bool iosLowMemoryMode;
+  final PerAppProxyMode perAppProxyMode;
+  final List<String> bypassedWindowsProcesses;
+  final List<CustomRoutingRule> customRules;
+  final String? localRulesDir;
+
+  const CompilerOptions({
+    this.inboundMode = InboundMode.systemProxy,
+    this.routingMode = RoutingMode.rule,
+    this.fakeIpEnabled = true,
+    this.allowLan = false,
+    this.mixedPort = 7890,
+    this.clashApiPort = 19090,
+    this.clashApiSecret = 'catchme-local-secret',
+    this.isMobilePlatform = false,
+    this.iosLowMemoryMode = false,
+    this.perAppProxyMode = PerAppProxyMode.bypassCn,
+    this.bypassedWindowsProcesses = const [
+      'WeChat.exe',
+      'Weixin.exe',
+      'DingTalk.exe',
+      'Feishu.exe',
+      'BaiduNetdisk.exe',
+    ],
+    this.customRules = const [],
+    this.localRulesDir,
+  });
+}
+
+/// 将统一的 ProxyNode 池与用户策略编译为标准 sing-box (1.12+) 可执行配置 JSON
+class SingBoxConfigCompiler {
+  static String compileJsonString({
+    required List<ProxyNode> nodes,
+    required String? selectedNodeId,
+    required CompilerOptions options,
+  }) {
+    final map = compileMap(
+      nodes: nodes,
+      selectedNodeId: selectedNodeId,
+      options: options,
+    );
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  /// 生成全局 100% 唯一且稳定的节点 Tag 映射表，彻底杜绝 duplicate outbound/endpoint tag
+  static Map<String, String> buildUniqueTagMap(List<ProxyNode> nodes) {
+    final Map<String, String> idToTag = {};
+    final Set<String> usedTags = {'PROXY', 'AUTO-BEST', 'DIRECT'};
+    for (int i = 0; i < nodes.length; i++) {
+      final n = nodes[i];
+      String candidate = n.name.trim().isEmpty ? 'Node-${i + 1}' : n.name.trim();
+      if (usedTags.contains(candidate)) {
+        int suffix = 2;
+        while (usedTags.contains('$candidate #$suffix')) {
+          suffix++;
+        }
+        candidate = '$candidate #$suffix';
+      }
+      usedTags.add(candidate);
+      idToTag[n.id] = candidate;
+    }
+    return idToTag;
+  }
+
+  static Map<String, dynamic> compileMap({
+    required List<ProxyNode> nodes,
+    required String? selectedNodeId,
+    required CompilerOptions options,
+  }) {
+    // 过滤 sing-box 不支持的旧式 mKCP 节点以及演示用 .example.com 假节点（当存在真实节点时）
+    final supportedNodes = nodes.where((n) => n.transportType.toLowerCase() != 'kcp').toList();
+    final realOnly = supportedNodes.where((n) => !n.server.endsWith('.example.com')).toList();
+    final effectiveNodes = realOnly.isNotEmpty
+        ? realOnly
+        : (supportedNodes.isNotEmpty ? supportedNodes : [_fallbackDirectPlaceholder()]);
+
+    final tagMap = buildUniqueTagMap(effectiveNodes);
+    final nodeTags = effectiveNodes.map((n) => tagMap[n.id]!).toList();
+
+    final selectedNode = effectiveNodes.where((n) => n.id == selectedNodeId).firstOrNull;
+    final defaultProxyTarget = selectedNode != null ? tagMap[selectedNode.id]! : 'AUTO-BEST';
+
+    final wgNodes = effectiveNodes.where((n) => n.protocol == ProxyProtocol.wireguard).toList();
+    final nonWgNodes = effectiveNodes.where((n) => n.protocol != ProxyProtocol.wireguard).toList();
+
+    return {
+      'log': {
+        'level': 'info',
+        'timestamp': true,
+      },
+      'dns': _buildDnsSection(options),
+      'inbounds': _buildInbounds(options),
+      if (wgNodes.isNotEmpty)
+        'endpoints': wgNodes.map((n) => _compileWireGuardEndpoint(n, tagMap[n.id]!)).toList(),
+      'outbounds': [
+        {
+          'type': 'selector',
+          'tag': 'PROXY',
+          'outbounds': ['AUTO-BEST', ...nodeTags, 'DIRECT'],
+          'default': defaultProxyTarget,
+          'interrupt_exist_connections': true,
+        },
+        {
+          'type': 'urltest',
+          'tag': 'AUTO-BEST',
+          'outbounds': nodeTags,
+          // 使用非 Cloudflare IP 的 Google 204 端点，完美兼容 Cloudflare Workers VLESS 节点
+          'url': 'https://www.youtube.com/generate_204',
+          'interval': '3m',
+          'tolerance': 50,
+          'idle_timeout': '30m',
+        },
+        ...nonWgNodes.map((n) => _compileSingleOutbound(n, tagMap[n.id]!)),
+        {'type': 'direct', 'tag': 'DIRECT'},
+      ],
+      'route': _buildRouteSection(options),
+      'experimental': {
+        'cache_file': {
+          'enabled': true,
+          'store_fakeip': options.fakeIpEnabled,
+          'store_rdrc': true,
+        },
+        'clash_api': {
+          'external_controller': '127.0.0.1:${options.clashApiPort}',
+          'secret': options.clashApiSecret,
+          'default_mode': options.routingMode.name,
+        },
+      },
+    };
+  }
+
+  static Map<String, dynamic> _buildDnsSection(CompilerOptions options) {
+    final bool isDirectAll = options.routingMode == RoutingMode.direct;
+    return {
+      'servers': [
+        {
+          // 使用 Google 8.8.8.8 DoH 避免 Cloudflare Workers 节点禁止访问 1.1.1.1 的回环限制
+          'type': 'https',
+          'tag': 'dns-remote',
+          'server': '8.8.8.8',
+          'detour': isDirectAll ? 'DIRECT' : 'PROXY',
+        },
+        {
+          'type': 'https',
+          'tag': 'dns-direct',
+          'server': '223.5.5.5',
+        },
+        if (options.fakeIpEnabled)
+          {
+            'type': 'fakeip',
+            'tag': 'dns-fakeip',
+            'inet4_range': '198.18.0.0/15',
+            'inet6_range': 'fc00::/18',
+          },
+      ],
+      'rules': [
+        {
+          'clash_mode': 'direct',
+          'server': 'dns-direct',
+        },
+        {
+          'clash_mode': 'global',
+          'server': options.fakeIpEnabled ? 'dns-fakeip' : 'dns-remote',
+        },
+        {
+          'rule_set': 'geosite-ads',
+          'action': 'reject',
+        },
+        {
+          'rule_set': 'geosite-cn',
+          'server': 'dns-direct',
+        },
+        if (options.fakeIpEnabled)
+          {
+            'query_type': ['A', 'AAAA'],
+            'server': 'dns-fakeip',
+            'rewrite_ttl': 1,
+          },
+      ],
+      'final': isDirectAll ? 'dns-direct' : 'dns-remote',
+      'strategy': 'prefer_ipv4',
+      'independent_cache': true,
+    };
+  }
+
+  static List<Map<String, dynamic>> _buildInbounds(CompilerOptions options) {
+    final listenAddr = options.allowLan ? '0.0.0.0' : '127.0.0.1';
+    final List<Map<String, dynamic>> list = [
+      {
+        'type': 'mixed',
+        'tag': 'mixed-in',
+        'listen': listenAddr,
+        'listen_port': options.mixedPort,
+        'set_system_proxy': !options.isMobilePlatform && options.inboundMode == InboundMode.systemProxy,
+      },
+    ];
+
+    if (options.inboundMode == InboundMode.tun || options.isMobilePlatform) {
+      list.insert(0, {
+        'type': 'tun',
+        'tag': 'tun-in',
+        'interface_name': options.isMobilePlatform ? 'tun0' : 'CatchMeTun',
+        'address': [
+          '172.19.0.1/30',
+          if (!options.iosLowMemoryMode) 'fdfe:dcba:9876::1/126',
+        ],
+        'mtu': options.iosLowMemoryMode ? 1400 : 9000,
+        'auto_route': true,
+        'strict_route': true,
+        'stack': options.iosLowMemoryMode ? 'gvisor' : 'mixed',
+      });
+    }
+
+    return list;
+  }
+
+  static Map<String, dynamic> _buildRouteSection(CompilerOptions options) {
+    final String finalOutbound = switch (options.routingMode) {
+      RoutingMode.rule => 'PROXY',
+      RoutingMode.global => 'PROXY',
+      RoutingMode.direct => 'DIRECT',
+    };
+
+    final List<Map<String, dynamic>> rules = [
+      {'action': 'sniff'},
+      {'protocol': 'dns', 'action': 'hijack-dns'},
+      {'ip_is_private': true, 'outbound': 'DIRECT'},
+      {'clash_mode': 'direct', 'outbound': 'DIRECT'},
+      {'clash_mode': 'global', 'outbound': 'PROXY'},
+    ];
+
+    for (final cr in options.customRules) {
+      if (cr.action == 'block') {
+        rules.add({
+          cr.matchType: [cr.pattern],
+          'action': 'reject',
+        });
+      } else {
+        rules.add({
+          cr.matchType: [cr.pattern],
+          'outbound': cr.action == 'direct' ? 'DIRECT' : 'PROXY',
+        });
+      }
+    }
+
+    if (!options.isMobilePlatform &&
+        options.perAppProxyMode == PerAppProxyMode.bypassCn &&
+        options.bypassedWindowsProcesses.isNotEmpty) {
+      rules.add({
+        'process_name': options.bypassedWindowsProcesses,
+        'outbound': 'DIRECT',
+      });
+    }
+
+    if (options.routingMode == RoutingMode.rule) {
+      rules.addAll([
+        {'rule_set': 'geosite-ads', 'action': 'reject'},
+        {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
+      ]);
+    }
+
+    return {
+      'auto_detect_interface': true,
+      'default_domain_resolver': 'dns-direct',
+      'rules': rules,
+      'rule_set': _buildRuleSetDefinitions(options.localRulesDir),
+      'final': finalOutbound,
+    };
+  }
+
+  /// 优先加载本地内置离线 .srs 二进制规则集（0.1秒极速启动免联网下载死锁）
+  static List<Map<String, dynamic>> _buildRuleSetDefinitions(String? localRulesDir) {
+    if (localRulesDir != null) {
+      final cnSite = p.join(localRulesDir, 'geosite-cn.srs');
+      final cnIp = p.join(localRulesDir, 'geoip-cn.srs');
+      final adsSite = p.join(localRulesDir, 'geosite-category-ads-all.srs');
+      if (File(cnSite).existsSync() && File(cnIp).existsSync() && File(adsSite).existsSync()) {
+        return [
+          {'tag': 'geosite-cn', 'type': 'local', 'format': 'binary', 'path': cnSite},
+          {'tag': 'geoip-cn', 'type': 'local', 'format': 'binary', 'path': cnIp},
+          {'tag': 'geosite-ads', 'type': 'local', 'format': 'binary', 'path': adsSite},
+        ];
+      }
+    }
+
+    return [
+      {
+        'tag': 'geosite-cn',
+        'type': 'remote',
+        'format': 'binary',
+        'url': 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs',
+        'download_detour': 'PROXY',
+      },
+      {
+        'tag': 'geoip-cn',
+        'type': 'remote',
+        'format': 'binary',
+        'url': 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
+        'download_detour': 'PROXY',
+      },
+      {
+        'tag': 'geosite-ads',
+        'type': 'remote',
+        'format': 'binary',
+        'url': 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs',
+        'download_detour': 'PROXY',
+      },
+    ];
+  }
+
+  static Map<String, dynamic> _compileWireGuardEndpoint(ProxyNode n, String tag) {
+    return {
+      'type': 'wireguard',
+      'tag': tag,
+      'address': n.wgLocalAddress,
+      'private_key': n.wgPrivateKey ?? '',
+      'peers': [
+        {
+          'address': n.server,
+          'port': n.serverPort,
+          'public_key': n.wgPeerPublicKey ?? '',
+          if (n.wgPreSharedKey != null && n.wgPreSharedKey!.isNotEmpty)
+            'pre_shared_key': n.wgPreSharedKey,
+          'allowed_ips': ['0.0.0.0/0', '::/0'],
+          if (n.wgReserved != null) 'reserved': n.wgReserved,
+        },
+      ],
+      'mtu': n.wgMtu,
+    };
+  }
+
+  static Map<String, dynamic> _compileSingleOutbound(ProxyNode n, String tag) {
+    if (n.rawSingBoxOutbound != null) {
+      final cloned = Map<String, dynamic>.from(n.rawSingBoxOutbound!);
+      cloned['tag'] = tag;
+      return cloned;
+    }
+
+    // 关键兼容：WebSocket + TLS 在开启 uTLS 时必须显式指定 ALPN 为 http/1.1，防止协商为 h2 导致 WS Upgrade 失败
+    final isWs = n.transportType.toLowerCase() == 'ws';
+    final wsDefaultAlpn = isWs ? const ['http/1.1'] : const <String>[];
+
+    switch (n.protocol) {
+      case ProxyProtocol.vless:
+        return {
+          'type': 'vless',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'uuid': n.uuid ?? '',
+          if (n.flow != null && n.flow!.isNotEmpty) 'flow': n.flow,
+          'packet_encoding': 'xudp',
+          if (n.tlsEnabled) 'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
+          if (_hasTransport(n)) 'transport': _buildTransportObject(n),
+          if (n.detourTag != null) 'detour': n.detourTag,
+        };
+
+      case ProxyProtocol.vmess:
+        return {
+          'type': 'vmess',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'uuid': n.uuid ?? '',
+          'security': n.method ?? 'auto',
+          'alter_id': n.alterId,
+          if (n.tlsEnabled) 'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
+          if (_hasTransport(n)) 'transport': _buildTransportObject(n),
+        };
+
+      case ProxyProtocol.hysteria2:
+        return {
+          'type': 'hysteria2',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'password': n.password ?? '',
+          if (n.upMbps != null) 'up_mbps': n.upMbps,
+          if (n.downMbps != null) 'down_mbps': n.downMbps,
+          if (n.obfsType != null && n.obfsType!.isNotEmpty)
+            'obfs': {
+              'type': n.obfsType,
+              'password': n.obfsPassword ?? '',
+            },
+          'tls': _buildTlsObject(n, defaultAlpn: const ['h3']),
+        };
+
+      case ProxyProtocol.tuic:
+        return {
+          'type': 'tuic',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'uuid': n.uuid ?? '',
+          'password': n.password ?? '',
+          'congestion_control': n.congestionControl ?? 'bbr',
+          'udp_relay_mode': 'native',
+          'tls': _buildTlsObject(n, defaultAlpn: const ['h3']),
+        };
+
+      case ProxyProtocol.trojan:
+        return {
+          'type': 'trojan',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'password': n.password ?? '',
+          'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
+          if (_hasTransport(n)) 'transport': _buildTransportObject(n),
+        };
+
+      case ProxyProtocol.shadowsocks:
+        return {
+          'type': 'shadowsocks',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'method': n.method ?? '2022-blake3-aes-256-gcm',
+          'password': n.password ?? '',
+        };
+
+      case ProxyProtocol.anytls:
+        return {
+          'type': 'anytls',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          'password': n.password ?? '',
+          'tls': _buildTlsObject(n),
+        };
+
+      case ProxyProtocol.wireguard:
+      case ProxyProtocol.socks:
+      case ProxyProtocol.http:
+      case ProxyProtocol.naive:
+      case ProxyProtocol.ssh:
+        return {
+          'type': n.protocol == ProxyProtocol.http ? 'http' : 'socks',
+          'tag': tag,
+          'server': n.server,
+          'server_port': n.serverPort,
+          if (n.uuid != null && n.uuid!.isNotEmpty) 'username': n.uuid,
+          if (n.password != null && n.password!.isNotEmpty) 'password': n.password,
+        };
+    }
+  }
+
+  static Map<String, dynamic> _buildTlsObject(
+    ProxyNode n, {
+    List<String> defaultAlpn = const [],
+  }) {
+    final alpnList = n.alpn.isNotEmpty ? n.alpn : defaultAlpn;
+    return {
+      'enabled': true,
+      'server_name': n.sni ?? n.server,
+      'insecure': n.insecure,
+      if (alpnList.isNotEmpty) 'alpn': alpnList,
+      if (n.utlsFingerprint != null && n.utlsFingerprint!.isNotEmpty)
+        'utls': {
+          'enabled': true,
+          'fingerprint': n.utlsFingerprint,
+        },
+      if (n.realityEnabled)
+        'reality': {
+          'enabled': true,
+          'public_key': n.realityPublicKey ?? '',
+          if (n.realityShortId != null && n.realityShortId!.isNotEmpty)
+            'short_id': n.realityShortId,
+        },
+    };
+  }
+
+  static bool _hasTransport(ProxyNode n) {
+    final t = n.transportType.toLowerCase();
+    return t == 'ws' || t == 'grpc' || t == 'http' || t == 'httpupgrade';
+  }
+
+  static Map<String, dynamic> _buildTransportObject(ProxyNode n) {
+    final t = n.transportType.toLowerCase();
+    switch (t) {
+      case 'ws':
+        // 自动拆分 Cloudflare Workers 常见的 /?ed=2048 Early Data 参数
+        String cleanPath = n.wsPath ?? '/';
+        int earlyData = 0;
+        if (cleanPath.contains('?ed=')) {
+          final parts = cleanPath.split('?ed=');
+          cleanPath = parts[0].isEmpty ? '/' : parts[0];
+          earlyData = int.tryParse(parts[1].split('&').first) ?? 0;
+        }
+        return {
+          'type': 'ws',
+          'path': cleanPath,
+          if (n.wsHost != null && n.wsHost!.isNotEmpty)
+            'headers': {'Host': n.wsHost},
+          if (earlyData > 0) ...{
+            'max_early_data': earlyData,
+            'early_data_header_name': 'Sec-WebSocket-Protocol',
+          },
+        };
+      case 'grpc':
+        return {
+          'type': 'grpc',
+          'service_name': n.grpcServiceName ?? '',
+        };
+      case 'httpupgrade':
+        return {
+          'type': 'httpupgrade',
+          'path': n.wsPath ?? '/',
+          if (n.wsHost != null && n.wsHost!.isNotEmpty) 'host': n.wsHost,
+        };
+      default:
+        return {'type': 'http'};
+    }
+  }
+
+  static ProxyNode _fallbackDirectPlaceholder() => const ProxyNode(
+        id: 'placeholder01',
+        name: '默认直连兜底',
+        regionCode: 'GL',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'DIRECT',
+        server: '127.0.0.1',
+        serverPort: 1080,
+      );
+}

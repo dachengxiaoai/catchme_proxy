@@ -1,0 +1,283 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../app/theme/skin_tokens.dart';
+import '../../core/models/proxy_models.dart';
+import '../../core/state/app_controller.dart';
+
+class SettingsPage extends ConsumerWidget {
+  final SkinPalette palette;
+  final void Function(String message) onShowToast;
+
+  const SettingsPage({
+    super.key,
+    required this.palette,
+    required this.onShowToast,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final appState = ref.watch(appControllerProvider);
+    final ctrl = ref.read(appControllerProvider.notifier);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '安全防泄漏与四端系统级配置',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '内置 Fake-IP DNS 引擎、Android 分应用绕过、iOS 50MB 低内存模式与桌面断网自愈守护',
+                  style: TextStyle(fontSize: 12, color: palette.textMuted),
+                ),
+              ],
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _showCompiledConfigDialog(context, ctrl.previewCompiledSingBoxJson()),
+              icon: Icon(Icons.code_rounded, size: 16, color: palette.accentPrimary),
+              label: Text(
+                '预览生成的 sing-box JSON',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: palette.borderStrong),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        GlassCard(
+          palette: palette,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              _SettingSwitchRow(
+                palette: palette,
+                title: 'Fake-IP 极速防污染 DNS 引擎 (强烈推荐)',
+                subtitle: '国内域名走 223.5.5.5 DoH 直连解析，海外域名映射 198.18.0.0/15 远端无污染解析，彻底杜绝 DNS/WebRTC 泄漏',
+                value: appState.fakeIpEnabled,
+                onChanged: (v) {
+                  ctrl.updateFakeIp(v);
+                  onShowToast('Fake-IP DNS 策略已更新');
+                },
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              _SettingSwitchRow(
+                palette: palette,
+                title: '异常退出断网自愈保护 (Windows Service / macOS Helper)',
+                subtitle: '当进程被强杀或系统关机时自动复位 WinINET 系统代理与路由表，杜绝关软件后浏览器无法上网',
+                value: appState.autoKillSwitchProtection,
+                onChanged: (v) {
+                  ctrl.updateAutoKillSwitch(v);
+                  onShowToast('异常断网自愈守护设置已保存');
+                },
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              _SettingSwitchRow(
+                palette: palette,
+                title: '局域网设备代理共享 (Allow LAN · 0.0.0.0:${appState.mixedPort})',
+                subtitle: '允许同一 Wi-Fi 下的 PS5 / Switch / Apple TV / 手机直接共享本机加速通道',
+                value: appState.allowLan,
+                onChanged: (v) {
+                  ctrl.updateAllowLan(v);
+                  onShowToast(v ? '已开启局域网共享 0.0.0.0:${appState.mixedPort}' : '已关闭局域网共享');
+                },
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '分应用代理分流 (Android VpnService & 桌面进程规则)',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '自动绕过微信、支付宝、钉钉、手机银行等国内应用，避免异地登录风控并节省高速订阅流量',
+                            style: TextStyle(fontSize: 12, color: palette.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: palette.bgPrimary,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: palette.borderSubtle),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<PerAppProxyMode>(
+                          value: appState.perAppProxyMode,
+                          dropdownColor: palette.surfaceSolid,
+                          items: PerAppProxyMode.values.map((m) {
+                            return DropdownMenuItem(
+                              value: m,
+                              child: Text(m.label, style: TextStyle(fontSize: 12, color: palette.textPrimary)),
+                            );
+                          }).toList(),
+                          onChanged: (m) {
+                            if (m != null) {
+                              ctrl.updatePerAppProxyMode(m);
+                              onShowToast('分应用代理策略已切换：${m.label}');
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _showCompiledConfigDialog(BuildContext context, String jsonText) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: palette.surfaceSolid,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680, maxHeight: 560),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '实时生成的 sing-box 核心配置 (JSON)',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: jsonText));
+                        onShowToast('已复制完整 sing-box 配置到剪贴板');
+                      },
+                      icon: Icon(Icons.copy_rounded, size: 15, color: palette.accentPrimary),
+                      label: Text('复制 JSON', style: TextStyle(color: palette.accentPrimary)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: palette.bgPrimary,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: palette.borderSubtle),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        jsonText,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingSwitchRow extends StatelessWidget {
+  final SkinPalette palette;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  const _SettingSwitchRow({
+    required this.palette,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(18),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12, color: palette.textMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Switch.adaptive(
+            value: value,
+            activeTrackColor: palette.accentPrimary,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
