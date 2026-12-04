@@ -13,6 +13,7 @@ class CompilerOptions {
   final int clashApiPort;
   final String clashApiSecret;
   final bool isMobilePlatform;
+  final bool isAndroidPlatform;
   final bool iosLowMemoryMode;
   final PerAppProxyMode perAppProxyMode;
   final List<String> bypassedWindowsProcesses;
@@ -28,6 +29,7 @@ class CompilerOptions {
     this.clashApiPort = 19090,
     this.clashApiSecret = 'catchme-local-secret',
     this.isMobilePlatform = false,
+    this.isAndroidPlatform = false,
     this.iosLowMemoryMode = false,
     this.perAppProxyMode = PerAppProxyMode.bypassCn,
     this.bypassedWindowsProcesses = const [
@@ -200,6 +202,8 @@ class SingBoxConfigCompiler {
 
   static Map<String, dynamic> _buildDnsSection(CompilerOptions options) {
     final bool isDirectAll = options.routingMode == RoutingMode.direct;
+    // Android 上由 hev-socks5-tunnel 的 mapdns 在 TUN 层做 Fake-IP 映射，sing-box 内部不再重复启用 fakeip
+    final bool useFakeIp = options.fakeIpEnabled && !options.isAndroidPlatform;
     return {
       'servers': [
         {
@@ -214,7 +218,7 @@ class SingBoxConfigCompiler {
           'tag': 'dns-direct',
           'server': '223.5.5.5',
         },
-        if (options.fakeIpEnabled)
+        if (useFakeIp)
           {
             'type': 'fakeip',
             'tag': 'dns-fakeip',
@@ -229,7 +233,7 @@ class SingBoxConfigCompiler {
         },
         {
           'clash_mode': 'global',
-          'server': options.fakeIpEnabled ? 'dns-fakeip' : 'dns-remote',
+          'server': useFakeIp ? 'dns-fakeip' : 'dns-remote',
         },
         {
           'rule_set': 'geosite-ads',
@@ -239,7 +243,7 @@ class SingBoxConfigCompiler {
           'rule_set': 'geosite-cn',
           'server': 'dns-direct',
         },
-        if (options.fakeIpEnabled)
+        if (useFakeIp)
           {
             'query_type': ['A', 'AAAA'],
             'server': 'dns-fakeip',
@@ -264,7 +268,8 @@ class SingBoxConfigCompiler {
       },
     ];
 
-    if (options.inboundMode == InboundMode.tun || options.isMobilePlatform) {
+    // Android 使用 VpnService + hev-socks5-tunnel 接管 TUN，sing-box 仅开放 mixed-in 端口
+    if (!options.isAndroidPlatform && (options.inboundMode == InboundMode.tun || options.isMobilePlatform)) {
       list.insert(0, {
         'type': 'tun',
         'tag': 'tun-in',
@@ -329,7 +334,7 @@ class SingBoxConfigCompiler {
     }
 
     return {
-      'auto_detect_interface': true,
+      'auto_detect_interface': !options.isAndroidPlatform,
       'default_domain_resolver': 'dns-direct',
       'rules': rules,
       'rule_set': _buildRuleSetDefinitions(options.localRulesDir),

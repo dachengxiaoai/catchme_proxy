@@ -1,0 +1,3 @@
+-keep class hev.htproxy.** { *; }
+-keep class com.catchme.proxy.** { *; }
+-dontwarn hev.htproxy.**

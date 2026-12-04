@@ -11,10 +11,12 @@
     <application
         android:label="你追我呀"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true">
 
         <activity
-            android:name="com.catchme.proxy.MainActivity"
+            android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/LaunchTheme"
@@ -29,7 +31,7 @@
 
         <!-- 系统级无 Root TUN 虚拟网卡代理服务 -->
         <service
-            android:name="com.catchme.proxy.CatchMeVpnService"
+            android:name=".CatchMeVpnService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="specialUse">

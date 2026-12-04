@@ -9,5 +9,8 @@ cores/*.exe
 cores/*.log
 cores/cache.db
 cores/rules/*.srs
+assets/rules/*.srs
+android/app/libs/*.aar
+android/app/src/main/jniLibs/**/*.so
 .idea/
 *.iml

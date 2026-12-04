@@ -207,5 +207,43 @@ proxies:
       expect(ht['password'], 'pw2');
       expect((ht['tls'] as Map)['enabled'], isTrue);
     });
+
+    test('Android 平台编译应禁用 tun-in 与内部 fakeip，仅保留 mixed-in 并关闭 auto_detect_interface', () {
+      const node = ProxyNode(
+        id: 'and1',
+        name: '香港节点',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.vless,
+        protocolBadge: 'VLESS · Reality',
+        server: 'hk.example.net',
+        serverPort: 443,
+        uuid: '9f4c8a10-6b2e-4f1a-9d31-cc82e7a109b4',
+        tlsEnabled: true,
+        realityEnabled: true,
+        realityPublicKey: 'bmXOC-F1FxEMF9dyiK2H5_1SUtzH0JuVo51h2wPfgyo',
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'and1',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          isMobilePlatform: true,
+          isAndroidPlatform: true,
+          fakeIpEnabled: true,
+        ),
+      );
+
+      final inbounds = (cfg['inbounds'] as List).cast<Map<String, dynamic>>();
+      expect(inbounds.any((i) => i['type'] == 'tun'), isFalse);
+      expect(inbounds.any((i) => i['type'] == 'mixed' && i['listen_port'] == 7890), isTrue);
+
+      final dns = cfg['dns'] as Map<String, dynamic>;
+      final servers = (dns['servers'] as List).cast<Map<String, dynamic>>();
+      expect(servers.any((s) => s['type'] == 'fakeip'), isFalse);
+
+      final route = cfg['route'] as Map<String, dynamic>;
+      expect(route['auto_detect_interface'], isFalse);
+    });
   });
 }

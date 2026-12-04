@@ -28,9 +28,16 @@ class CoreEngineBridge {
 
   bool get isMobile => Platform.isAndroid || Platform.isIOS;
 
-  /// 查找本地离线规则集目录 (cores/rules)
+  /// 查找本地离线规则集目录 (cores/rules 或 Android filesDir/rules)
   static String? locateLocalRulesDir() {
-    if (Platform.isAndroid || Platform.isIOS) return null;
+    if (Platform.isAndroid) {
+      final base = AppFileHelper.cachedAndroidFilesDir;
+      if (base == null) return null;
+      final dir = p.join(base, 'rules');
+      if (Directory(dir).existsSync()) return dir;
+      return null;
+    }
+    if (Platform.isIOS) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = [
       p.join(exeDir, 'cores', 'rules'),
@@ -41,6 +48,15 @@ class CoreEngineBridge {
       if (Directory(dir).existsSync()) return dir;
     }
     return null;
+  }
+
+  /// 释放 Android 内置离线 .srs 规则集到 App 内部目录
+  static Future<void> prepareAndroidAssets() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await AppFileHelper.getAppSupportDir();
+      await _mobileChannel.invokeMethod<String>('prepareRules');
+    } catch (_) {}
   }
 
   /// 启动代理内核并严格验证进程存活与端口就绪状态
@@ -60,6 +76,7 @@ class CoreEngineBridge {
     if (isMobile) {
       return _startMobileVpn(
         configJson: compiledSingBoxJson,
+        mixedPort: mixedPort,
         perAppMode: perAppMode,
         bypassedPackages: bypassedAndroidPackages,
       );
@@ -93,12 +110,14 @@ class CoreEngineBridge {
 
   Future<EngineStartResult> _startMobileVpn({
     required String configJson,
+    required int mixedPort,
     required PerAppProxyMode perAppMode,
     required List<String> bypassedPackages,
   }) async {
     try {
       final ok = await _mobileChannel.invokeMethod<bool>('startVpn', {
         'configJson': configJson,
+        'mixedPort': mixedPort,
         'perAppMode': perAppMode.name,
         'bypassedPackages': bypassedPackages,
         'appGroupId': 'group.com.catchme.proxy',

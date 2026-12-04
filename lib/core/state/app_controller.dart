@@ -244,6 +244,9 @@ class AppController extends Notifier<ProxyAppState> {
 
   Future<void> _loadPersistedOrSeedState() async {
     try {
+      if (Platform.isAndroid) {
+        await CoreEngineBridge.prepareAndroidAssets();
+      }
       final startupEnabled = await AppFileHelper.isLaunchAtStartupEnabled();
       state = state.copyWith(launchAtStartup: startupEnabled);
 
@@ -365,6 +368,7 @@ class AppController extends Notifier<ProxyAppState> {
       allowLan: state.allowLan,
       mixedPort: state.mixedPort,
       isMobilePlatform: isMobile,
+      isAndroidPlatform: Platform.isAndroid,
       iosLowMemoryMode: Platform.isIOS,
       perAppProxyMode: state.perAppProxyMode,
       customRules: state.customRules,

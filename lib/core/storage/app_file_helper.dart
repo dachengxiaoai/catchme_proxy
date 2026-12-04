@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 /// 跨平台轻量文件存储与系统原生对话框工具（零 C++ 插件 DLL 依赖）
 class AppFileHelper {
   static const MethodChannel _nativeChannel = MethodChannel('com.catchme.proxy/vpn');
+  static String? cachedAndroidFilesDir;
 
   /// 获取跨平台持久化数据目录
   static Future<Directory> getAppSupportDir() async {
@@ -19,6 +20,13 @@ class AppFileHelper {
     } else if (Platform.isLinux) {
       final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
       basePath = p.join(home, '.config', 'catchme_proxy');
+    } else if (Platform.isAndroid) {
+      if (cachedAndroidFilesDir == null) {
+        try {
+          cachedAndroidFilesDir = await _nativeChannel.invokeMethod<String>('getAppFilesDir');
+        } catch (_) {}
+      }
+      basePath = cachedAndroidFilesDir ?? p.join(Directory.systemTemp.path, 'catchme_proxy');
     } else {
       basePath = p.join(Directory.systemTemp.path, 'catchme_proxy');
     }
