@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,11 +25,14 @@ class ProxyAppState {
   final bool fakeIpEnabled;
   final bool autoKillSwitchProtection;
   final bool allowLan;
+  final bool launchAtStartup;
   final int mixedPort;
   final String selectedGroup;
   final String? selectedNodeId;
   final bool testingLatency;
   final bool sortByLatency;
+  final int liveLatencyMs;
+  final String? exitIpInfo;
 
   final double downSpeedKB;
   final double upSpeedKB;
@@ -41,6 +45,8 @@ class ProxyAppState {
   final List<SubscriptionProfile> profiles;
   final List<ActiveConnectionItem> connections;
   final List<CustomRoutingRule> customRules;
+  final List<ProxyChain> chains;
+  final Map<String, int> chainLatency;
   final String? statusBannerMessage;
 
   const ProxyAppState({
@@ -57,11 +63,14 @@ class ProxyAppState {
     this.fakeIpEnabled = true,
     this.autoKillSwitchProtection = true,
     this.allowLan = false,
+    this.launchAtStartup = false,
     this.mixedPort = 7890,
     this.selectedGroup = 'auto',
     this.selectedNodeId,
     this.testingLatency = false,
     this.sortByLatency = false,
+    this.liveLatencyMs = -1,
+    this.exitIpInfo,
     this.downSpeedKB = 0,
     this.upSpeedKB = 0,
     this.sessionDownBytes = 0,
@@ -72,11 +81,20 @@ class ProxyAppState {
     this.profiles = const [],
     this.connections = const [],
     this.customRules = const [],
+    this.chains = const [],
+    this.chainLatency = const {},
     this.statusBannerMessage,
   });
 
+  ProxyChain? get activeChain => chains.where((c) => c.id == selectedNodeId).firstOrNull;
+
   ProxyNode? get activeNode {
     if (nodes.isEmpty) return null;
+    final ch = activeChain;
+    if (ch != null) {
+      final landing = ProxyChain.resolveNode(nodes, ch.landingNodeId, ch.landingKey);
+      if (landing != null) return landing.copyWith(name: '⛓ ${ch.name}');
+    }
     return nodes.firstWhere(
       (n) => n.id == selectedNodeId,
       orElse: () => nodes.first,
@@ -98,11 +116,14 @@ class ProxyAppState {
     bool? fakeIpEnabled,
     bool? autoKillSwitchProtection,
     bool? allowLan,
+    bool? launchAtStartup,
     int? mixedPort,
     String? selectedGroup,
     String? selectedNodeId,
     bool? testingLatency,
     bool? sortByLatency,
+    int? liveLatencyMs,
+    String? exitIpInfo,
     double? downSpeedKB,
     double? upSpeedKB,
     int? sessionDownBytes,
@@ -113,6 +134,8 @@ class ProxyAppState {
     List<SubscriptionProfile>? profiles,
     List<ActiveConnectionItem>? connections,
     List<CustomRoutingRule>? customRules,
+    List<ProxyChain>? chains,
+    Map<String, int>? chainLatency,
     String? statusBannerMessage,
   }) {
     return ProxyAppState(
@@ -128,11 +151,14 @@ class ProxyAppState {
       fakeIpEnabled: fakeIpEnabled ?? this.fakeIpEnabled,
       autoKillSwitchProtection: autoKillSwitchProtection ?? this.autoKillSwitchProtection,
       allowLan: allowLan ?? this.allowLan,
+      launchAtStartup: launchAtStartup ?? this.launchAtStartup,
       mixedPort: mixedPort ?? this.mixedPort,
       selectedGroup: selectedGroup ?? this.selectedGroup,
       selectedNodeId: selectedNodeId ?? this.selectedNodeId,
       testingLatency: testingLatency ?? this.testingLatency,
       sortByLatency: sortByLatency ?? this.sortByLatency,
+      liveLatencyMs: liveLatencyMs ?? this.liveLatencyMs,
+      exitIpInfo: exitIpInfo ?? this.exitIpInfo,
       downSpeedKB: downSpeedKB ?? this.downSpeedKB,
       upSpeedKB: upSpeedKB ?? this.upSpeedKB,
       sessionDownBytes: sessionDownBytes ?? this.sessionDownBytes,
@@ -143,6 +169,8 @@ class ProxyAppState {
       profiles: profiles ?? this.profiles,
       connections: connections ?? this.connections,
       customRules: customRules ?? this.customRules,
+      chains: chains ?? this.chains,
+      chainLatency: chainLatency ?? this.chainLatency,
       statusBannerMessage: statusBannerMessage,
     );
   }
@@ -216,11 +244,20 @@ class AppController extends Notifier<ProxyAppState> {
 
   Future<void> _loadPersistedOrSeedState() async {
     try {
+      final startupEnabled = await AppFileHelper.isLaunchAtStartupEnabled();
+      state = state.copyWith(launchAtStartup: startupEnabled);
+
       final map = await AppFileHelper.readPersistedState();
       if (map == null) return;
       final skinStr = map['skin'] as String?;
       final savedNodesRaw = map['saved_nodes'] as List<dynamic>?;
       final savedProfilesRaw = map['saved_profiles'] as List<dynamic>?;
+      final savedChainsRaw = map['saved_chains'] as List<dynamic>?;
+      if (savedChainsRaw != null && savedChainsRaw.isNotEmpty) {
+        state = state.copyWith(
+          chains: savedChainsRaw.map((e) => ProxyChain.fromJson(e as Map<String, dynamic>)).toList(),
+        );
+      }
 
       AppSkin? skin;
       if (skinStr != null) {
@@ -266,14 +303,23 @@ class AppController extends Notifier<ProxyAppState> {
       }
 
       if (loadedNodes != null && loadedNodes.isNotEmpty) {
-        // 确保归属关联合法有效
+        // 严格保护用户手动新增/单条导入的自建节点 (profileId == 'local')，绝不归并到远程订阅中
         if (loadedProfiles != null && loadedProfiles.isNotEmpty) {
-          final validProfIds = loadedProfiles.map((p) => p.id).toSet();
+          final validProfIds = {...loadedProfiles.map((p) => p.id), 'local'};
           final fallbackProfId = loadedProfiles.first.id;
           final Map<String, ProxyNode> uniqueByEndpoint = {};
           for (final n in loadedNodes) {
-            final normalized = validProfIds.contains(n.profileId) ? n : n.copyWith(profileId: fallbackProfId);
-            uniqueByEndpoint.putIfAbsent('${normalized.name}|${normalized.server}|${normalized.serverPort}', () => normalized);
+            final isManualOrLocal = n.profileId == 'local' ||
+                n.multiplier == '自建' ||
+                n.id.startsWith('manual_') ||
+                n.id.startsWith('local_');
+            final normalized = isManualOrLocal
+                ? n.copyWith(profileId: 'local')
+                : (validProfIds.contains(n.profileId) ? n : n.copyWith(profileId: fallbackProfId));
+            uniqueByEndpoint.putIfAbsent(
+              '${normalized.profileId}|${normalized.name}|${normalized.server}|${normalized.serverPort}',
+              () => normalized,
+            );
           }
           loadedNodes = uniqueByEndpoint.values.toList();
         }
@@ -285,6 +331,7 @@ class AppController extends Notifier<ProxyAppState> {
           selectedNodeId: loadedNodes.first.id,
         );
         await _persistState();
+        unawaited(resolveNodesIpLocations());
       } else if (skin != null) {
         state = state.copyWith(skin: skin);
       }
@@ -296,6 +343,7 @@ class AppController extends Notifier<ProxyAppState> {
       'skin': state.skin.name,
       'saved_nodes': state.nodes.map((n) => n.toJson()).toList(),
       'saved_profiles': state.profiles.map((p) => p.toJson()).toList(),
+      'saved_chains': state.chains.map((c) => c.toJson()).toList(),
     });
   }
 
@@ -338,6 +386,8 @@ class AppController extends Notifier<ProxyAppState> {
         runningRealCore: false,
         downSpeedKB: 0,
         upSpeedKB: 0,
+        liveLatencyMs: -1,
+        exitIpInfo: '',
         statusBannerMessage: '已安全断开代理并还原系统网络',
       );
       return '已安全断开代理并还原系统网络';
@@ -353,6 +403,7 @@ class AppController extends Notifier<ProxyAppState> {
       nodes: realNodes,
       selectedNodeId: state.selectedNodeId,
       options: _currentCompilerOptions(),
+      chains: state.chains,
     );
 
     final res = await _engine.start(
@@ -403,6 +454,10 @@ class AppController extends Notifier<ProxyAppState> {
         if (state.uptimeSeconds % 2 == 0) {
           final liveConns = await _clashApi.fetchActiveConnections();
           state = state.copyWith(connections: liveConns);
+        }
+        // 首次连接后第 1 秒以及之后每 6 秒自动刷新仪表盘实时延迟
+        if (state.uptimeSeconds == 1 || state.uptimeSeconds % 6 == 0) {
+          unawaited(refreshLiveLatency());
         }
       } else {
         final nextDown = max(240.0, min(14500.0, (state.downSpeedKB == 0 ? 4800 : state.downSpeedKB) + (_rng.nextDouble() * 3200 - 1600)));
@@ -480,13 +535,62 @@ class AppController extends Notifier<ProxyAppState> {
   Future<void> selectNode(String nodeId) async {
     state = state.copyWith(selectedNodeId: nodeId, selectedGroup: 'manual');
     if (state.connected && state.runningRealCore) {
-      final realNodes = state.nodes.where((n) => !n.server.endsWith('.example.com')).toList();
-      final tagMap = SingBoxConfigCompiler.buildUniqueTagMap(realNodes);
-      final targetTag = tagMap[nodeId];
+      String? targetTag = SingBoxConfigCompiler.buildChainTagMap(state.chains)[nodeId];
+      if (targetTag == null) {
+        final realNodes = state.nodes.where((n) => !n.server.endsWith('.example.com')).toList();
+        targetTag = SingBoxConfigCompiler.buildUniqueTagMap(realNodes)[nodeId];
+      }
       if (targetTag != null) {
         await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: targetTag);
       }
     }
+  }
+
+  /// 新建链式代理（前置 → 落地）
+  Future<String> addChain({
+    required String name,
+    required String frontNodeId,
+    required String landingNodeId,
+  }) async {
+    if (frontNodeId == landingNodeId) return '前置代理与落地代理不能是同一个节点';
+    final landing = state.nodes.where((n) => n.id == landingNodeId).firstOrNull;
+    if (landing == null) return '请选择有效的落地节点';
+    final front = state.nodes.where((n) => n.id == frontNodeId).firstOrNull;
+    if (frontNodeId != ProxyChain.autoBestId && front == null) return '请选择有效的前置节点';
+
+    final chain = ProxyChain(
+      id: 'chain_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim().isEmpty ? '${front?.name ?? '自动选优'} → ${landing.name}' : name.trim(),
+      frontNodeId: frontNodeId,
+      frontKey: front == null ? '' : ProxyChain.nodeKey(front),
+      landingNodeId: landingNodeId,
+      landingKey: ProxyChain.nodeKey(landing),
+    );
+    state = state.copyWith(
+      chains: [...state.chains, chain],
+      selectedNodeId: chain.id,
+      selectedGroup: 'manual',
+    );
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已创建链式代理「${chain.name}」并设为当前出口';
+  }
+
+  Future<String> removeChain(String chainId) async {
+    final wasSelected = state.selectedNodeId == chainId;
+    state = state.copyWith(
+      chains: state.chains.where((c) => c.id != chainId).toList(),
+      selectedNodeId: wasSelected && state.nodes.isNotEmpty ? state.nodes.first.id : null,
+    );
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已删除链式代理';
   }
 
   void toggleSortByLatency() {
@@ -528,7 +632,101 @@ class AppController extends Notifier<ProxyAppState> {
     }));
 
     state = state.copyWith(nodes: updated, testingLatency: false);
+    if (state.connected && state.runningRealCore && state.chains.isNotEmpty) {
+      final ctm = SingBoxConfigCompiler.buildChainTagMap(state.chains);
+      final entries = await Future.wait(state.chains.map(
+        (c) async => MapEntry(c.id, await _clashApi.testNodeUrlDelay(ctm[c.id]!)),
+      ));
+      state = state.copyWith(chainLatency: Map.fromEntries(entries));
+    }
     _persistState();
+    unawaited(resolveNodesIpLocations());
+  }
+
+  bool _resolvingIpLocations = false;
+
+  /// 批量解析节点真实服务器 IP 及其物理国家/城市归属地（支持域名先 DNS 解析再批量查 ip-api）
+  Future<void> resolveNodesIpLocations({bool forceAll = false}) async {
+    if (_resolvingIpLocations) return;
+    final pending = state.nodes.where((n) {
+      if (n.server.endsWith('.example.com') || n.server.isEmpty) return false;
+      if (forceAll) return true;
+      return n.ipLocation == null || n.ipLocation!.isEmpty;
+    }).toList();
+    if (pending.isEmpty) return;
+
+    _resolvingIpLocations = true;
+    try {
+      // 1. 去重所有待查询的 host，域名先并行解析为真实 IPv4
+      final uniqueHosts = pending.map((n) => n.server.trim()).toSet().toList();
+      final Map<String, String> hostToIp = {};
+      await Future.wait(uniqueHosts.map((host) async {
+        final parsed = InternetAddress.tryParse(host);
+        if (parsed != null) {
+          hostToIp[host] = parsed.address;
+          return;
+        }
+        try {
+          final addrs = await InternetAddress.lookup(host, type: InternetAddressType.IPv4)
+              .timeout(const Duration(seconds: 3));
+          if (addrs.isNotEmpty) {
+            hostToIp[host] = addrs.first.address;
+          }
+        } catch (_) {}
+      }));
+
+      final uniqueIps = hostToIp.values.toSet().toList();
+      if (uniqueIps.isEmpty) return;
+
+      // 2. 分批调用 ip-api.com/batch（每批最多 90 个 IP，单次请求毫秒级返回中文归属地与国家码）
+      final Map<String, ({String location, String code})> ipGeoMap = {};
+      for (int i = 0; i < uniqueIps.length; i += 90) {
+        final chunk = uniqueIps.sublist(i, min(i + 90, uniqueIps.length));
+        try {
+          final res = await http
+              .post(
+                Uri.parse('http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,city'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode(chunk),
+              )
+              .timeout(const Duration(seconds: 8));
+          if (res.statusCode == 200) {
+            final list = jsonDecode(res.body) as List<dynamic>;
+            for (final item in list) {
+              if (item is! Map<String, dynamic>) continue;
+              if (item['status'] != 'success') continue;
+              final ip = (item['query'] ?? '').toString();
+              final country = (item['country'] ?? '').toString().trim();
+              final city = (item['city'] ?? '').toString().trim();
+              final cc = (item['countryCode'] ?? '').toString().trim().toUpperCase();
+              if (ip.isEmpty || country.isEmpty) continue;
+              final loc = (city.isNotEmpty && city != country) ? '$country · $city' : country;
+              ipGeoMap[ip] = (location: loc, code: cc.isNotEmpty ? cc : 'GL');
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (ipGeoMap.isEmpty) return;
+
+      // 3. 回写节点真实归属地与国家码并持久化
+      final updatedNodes = state.nodes.map((n) {
+        final ip = hostToIp[n.server.trim()];
+        if (ip == null) return n;
+        final geo = ipGeoMap[ip];
+        if (geo == null) return n;
+        return n.copyWith(
+          regionCode: geo.code,
+          ipLocation: geo.location,
+          resolvedIp: ip,
+        );
+      }).toList();
+
+      state = state.copyWith(nodes: updatedNodes);
+      await _persistState();
+    } finally {
+      _resolvingIpLocations = false;
+    }
   }
 
   /// 导入订阅 URL 或 粘贴的节点内容（支持存在相同 URL 时原地更新替换，不产生重复节点）
@@ -588,17 +786,32 @@ class AppController extends Notifier<ProxyAppState> {
             .map((p) => p.copyWith(active: false))
             .toList();
 
-        final otherRealNodes = state.nodes
-            .where((n) => n.profileId != profileId && !n.server.endsWith('.example.com'))
+        // 仅替换当前正在更新的订阅旧节点，100% 完整保留用户自建/手动添加的 local 节点及其他订阅节点
+        final localCustomNodes = state.nodes
+            .where((n) =>
+                !n.server.endsWith('.example.com') &&
+                (n.profileId == 'local' || n.multiplier == '自建' || n.id.startsWith('manual_') || n.id.startsWith('local_')))
+            .map((n) => n.copyWith(profileId: 'local'))
             .toList();
 
-        final mergedNodes = [...supportedNodes, ...otherRealNodes];
+        final otherSubNodes = state.nodes
+            .where((n) =>
+                n.profileId != profileId &&
+                n.profileId != 'local' &&
+                n.multiplier != '自建' &&
+                !n.id.startsWith('manual_') &&
+                !n.id.startsWith('local_') &&
+                !n.server.endsWith('.example.com'))
+            .toList();
+
+        final mergedNodes = [...localCustomNodes, ...supportedNodes, ...otherSubNodes];
         state = state.copyWith(
           profiles: [newProfile, ...otherProfiles],
           nodes: mergedNodes,
-          selectedNodeId: supportedNodes.first.id,
+          selectedNodeId: state.selectedNodeId ?? supportedNodes.first.id,
         );
         await _persistState();
+        unawaited(resolveNodesIpLocations());
 
         // 如果当前正处于连接状态，自动用最新节点热重载内核
         if (state.connected) {
@@ -640,6 +853,7 @@ class AppController extends Notifier<ProxyAppState> {
       selectedNodeId: node.id,
     );
     await _persistState();
+    unawaited(resolveNodesIpLocations());
     return '已保存自建节点「${node.name}」(${node.protocolBadge})';
   }
 
@@ -690,6 +904,34 @@ class AppController extends Notifier<ProxyAppState> {
     state = state.copyWith(allowLan: enabled);
   }
 
+  /// 开启或关闭 Windows / macOS 开机自启
+  Future<String> updateLaunchAtStartup(bool enabled) async {
+    if (!Platform.isWindows && !Platform.isMacOS) {
+      return '开机自启仅适用于 Windows 与 macOS 桌面端';
+    }
+    final ok = await AppFileHelper.setLaunchAtStartup(enabled);
+    if (ok) {
+      state = state.copyWith(launchAtStartup: enabled);
+      return enabled ? '已开启系统开机自动启动' : '已关闭系统开机自动启动';
+    }
+    return '修改开机自启设置失败，请检查系统权限';
+  }
+
+  /// 刷新当前激活节点/链路的实时延迟（用于仪表盘展示）
+  Future<void> refreshLiveLatency() async {
+    if (!state.connected || !state.runningRealCore) return;
+    final delay = await _clashApi.testNodeUrlDelay('PROXY');
+    if (state.connected) {
+      state = state.copyWith(liveLatencyMs: delay);
+    }
+  }
+
+  /// 完全退出程序前安全停止内核并清理系统代理
+  Future<void> shutdownForExit() async {
+    _stopTelemetryLoop();
+    await _engine.stop();
+  }
+
   void updatePerAppProxyMode(PerAppProxyMode mode) {
     state = state.copyWith(perAppProxyMode: mode);
   }
@@ -699,6 +941,7 @@ class AppController extends Notifier<ProxyAppState> {
       nodes: state.nodes,
       selectedNodeId: state.selectedNodeId,
       options: _currentCompilerOptions(),
+      chains: state.chains,
     );
   }
 }

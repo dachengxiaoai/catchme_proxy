@@ -372,6 +372,26 @@ class UnifiedProfileParser {
             password: up.length > 1 ? up.sublist(1).join(':') : null,
             profileId: profileId,
           );
+
+        case 'http':
+        case 'https':
+          final up = Uri.decodeComponent(uri.userInfo).split(':');
+          final useTls = scheme == 'https';
+          return ProxyNode(
+            id: id,
+            name: name,
+            regionCode: ProxyNode.inferRegionCode(name),
+            protocol: ProxyProtocol.http,
+            protocolBadge: useTls ? 'HTTPS' : 'HTTP',
+            server: uri.host,
+            serverPort: uri.hasPort ? uri.port : (useTls ? 443 : 8080),
+            uuid: up.isNotEmpty && up[0].isNotEmpty ? up[0] : null,
+            password: up.length > 1 ? up.sublist(1).join(':') : null,
+            tlsEnabled: useTls,
+            sni: useTls ? (q['sni'] ?? uri.host) : null,
+            insecure: q['insecure'] == '1' || q['allowInsecure'] == '1',
+            profileId: profileId,
+          );
       }
     } catch (_) {
       return null;
@@ -635,6 +655,27 @@ class UnifiedProfileParser {
             wgPeerPublicKey: item['public-key']?.toString(),
             wgLocalAddress: [if (item['ip'] != null) '${item['ip']}/32'],
             wgMtu: int.tryParse((item['mtu'] ?? '1408').toString()) ?? 1408,
+            profileId: profileId,
+          ));
+          break;
+
+        case 'socks5':
+        case 'http':
+          final isHttp = type == 'http';
+          final useTls = isHttp && item['tls'] == true;
+          nodes.add(ProxyNode(
+            id: id,
+            name: name,
+            regionCode: ProxyNode.inferRegionCode(name),
+            protocol: isHttp ? ProxyProtocol.http : ProxyProtocol.socks,
+            protocolBadge: isHttp ? (useTls ? 'HTTPS' : 'HTTP') : 'SOCKS5',
+            server: server,
+            serverPort: port,
+            uuid: item['username']?.toString(),
+            password: item['password']?.toString(),
+            tlsEnabled: useTls,
+            sni: useTls ? (item['sni'] ?? server).toString() : null,
+            insecure: item['skip-cert-verify'] == true,
             profileId: profileId,
           ));
           break;

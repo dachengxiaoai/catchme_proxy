@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/skin_tokens.dart';
 import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
+import 'chain_proxy_section.dart';
 
 class ProxiesPage extends ConsumerWidget {
   final SkinPalette palette;
@@ -164,6 +165,8 @@ class ProxiesPage extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 16),
+        ChainProxySection(palette: palette, onShowToast: onShowToast),
+        const SizedBox(height: 16),
         // 响应式双列/单列节点卡片矩阵
         LayoutBuilder(
           builder: (context, constraints) {
@@ -204,7 +207,18 @@ class ProxiesPage extends ConsumerWidget {
                                   color: palette.textPrimary,
                                 ),
                               ),
-                              const SizedBox(height: 6),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${node.regionDisplayName} · ${node.server}:${node.serverPort}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                  color: palette.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
                               Wrap(
                                 spacing: 6,
                                 runSpacing: 4,

@@ -117,12 +117,14 @@ class ProxyNode {
   // 链式代理前置/落地标识
   final String? detourTag;
 
-  // 运行时测速与流量消耗遥测
+  // 运行时测速、真实 IP 归属地与流量消耗遥测
   final int latencyMs; // -1 表示超时或未测速
   final double packetLossRate; // 0.0 ~ 100.0
   final int consumedBytes;
   final String multiplier; // 例如 '1.0x', '自建'
   final String profileId;
+  final String? ipLocation; // 通过真实 IP 查出的中文归属地，如 '美国 · 圣何塞'
+  final String? resolvedIp; // 域名解析后的真实 IPv4 地址
 
   // 原始扩展配置兜底（若来自完整 sing-box outbound JSON 可无损保留自定义字段）
   final Map<String, dynamic>? rawSingBoxOutbound;
@@ -169,6 +171,8 @@ class ProxyNode {
     this.consumedBytes = 0,
     this.multiplier = '1.0x',
     this.profileId = 'local',
+    this.ipLocation,
+    this.resolvedIp,
     this.rawSingBoxOutbound,
   });
 
@@ -180,6 +184,8 @@ class ProxyNode {
     double? packetLossRate,
     int? consumedBytes,
     String? profileId,
+    String? ipLocation,
+    String? resolvedIp,
   }) {
     return ProxyNode(
       id: id ?? this.id,
@@ -223,11 +229,31 @@ class ProxyNode {
       consumedBytes: consumedBytes ?? this.consumedBytes,
       multiplier: multiplier,
       profileId: profileId ?? this.profileId,
+      ipLocation: ipLocation ?? this.ipLocation,
+      resolvedIp: resolvedIp ?? this.resolvedIp,
       rawSingBoxOutbound: rawSingBoxOutbound,
     );
   }
 
   double get consumedMB => consumedBytes / (1024 * 1024);
+
+  /// 节点所属国家/地区中文归属地名称（优先展示真实 IP 查询出的物理归属地）
+  String get regionDisplayName {
+    if (ipLocation != null && ipLocation!.trim().isNotEmpty) {
+      return ipLocation!.trim();
+    }
+    return switch (regionCode.toUpperCase()) {
+      'HK' => '中国香港',
+      'TW' => '中国台湾',
+      'JP' => '日本',
+      'SG' => '新加坡',
+      'US' => '美国',
+      'KR' => '韩国',
+      'UK' => '英国',
+      'DE' => '德国',
+      _ => '解析归属中...',
+    };
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -271,6 +297,8 @@ class ProxyNode {
         'consumedBytes': consumedBytes,
         'multiplier': multiplier,
         'profileId': profileId,
+        'ipLocation': ipLocation,
+        'resolvedIp': resolvedIp,
         'rawSingBoxOutbound': rawSingBoxOutbound,
       };
 
@@ -322,6 +350,8 @@ class ProxyNode {
       consumedBytes: (json['consumedBytes'] as num?)?.toInt() ?? 0,
       multiplier: (json['multiplier'] as String?) ?? '1.0x',
       profileId: (json['profileId'] as String?) ?? 'local',
+      ipLocation: json['ipLocation'] as String?,
+      resolvedIp: json['resolvedIp'] as String?,
       rawSingBoxOutbound: json['rawSingBoxOutbound'] as Map<String, dynamic>?,
     );
   }
@@ -511,6 +541,60 @@ class ActiveConnectionItem {
     if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
+}
+
+/// 链式代理：流量先经【前置代理】(入口/中转)，再由【落地代理】(出口) 访问目标
+/// 最终出口 IP = 落地节点。对应 sing-box outbound 的 `detour` 字段。
+class ProxyChain {
+  static const String autoBestId = '__AUTO_BEST__';
+
+  final String id;
+  final String name;
+  final String frontNodeId; // 前置节点 id，或 [autoBestId] 表示使用自动选优组
+  final String frontKey; // 节点指纹（name|server|port），订阅更新后 id 变化时用于重新匹配
+  final String landingNodeId;
+  final String landingKey;
+
+  const ProxyChain({
+    required this.id,
+    required this.name,
+    required this.frontNodeId,
+    required this.frontKey,
+    required this.landingNodeId,
+    required this.landingKey,
+  });
+
+  static String nodeKey(ProxyNode n) => '${n.name}|${n.server}|${n.serverPort}';
+
+  /// 先按 id 匹配，失败后按指纹匹配（订阅更新后节点 id 会重新生成）
+  static ProxyNode? resolveNode(List<ProxyNode> nodes, String id, String key) {
+    for (final n in nodes) {
+      if (n.id == id) return n;
+    }
+    if (key.isEmpty) return null;
+    for (final n in nodes) {
+      if (nodeKey(n) == key) return n;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'frontNodeId': frontNodeId,
+        'frontKey': frontKey,
+        'landingNodeId': landingNodeId,
+        'landingKey': landingKey,
+      };
+
+  factory ProxyChain.fromJson(Map<String, dynamic> json) => ProxyChain(
+        id: json['id'] as String,
+        name: (json['name'] as String?) ?? '链式代理',
+        frontNodeId: json['frontNodeId'] as String,
+        frontKey: (json['frontKey'] as String?) ?? '',
+        landingNodeId: json['landingNodeId'] as String,
+        landingKey: (json['landingKey'] as String?) ?? '',
+      );
 }
 
 /// 自定义分流规则条目

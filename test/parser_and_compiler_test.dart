@@ -83,6 +83,50 @@ proxies:
   });
 
   group('SingBoxConfigCompiler 配置编译器测试', () {
+    test('链式代理应生成带 detour 的落地 outbound 并加入 PROXY 选择器', () {
+      const front = ProxyNode(
+        id: 'front1',
+        name: '香港中转',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'hk.relay.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+      const landing = ProxyNode(
+        id: 'land1',
+        name: '美国住宅',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.9',
+        serverPort: 1080,
+      );
+      const chain = ProxyChain(
+        id: 'c1',
+        name: '港转美',
+        frontNodeId: 'front1',
+        frontKey: '',
+        landingNodeId: 'land1',
+        landingKey: '',
+      );
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [front, landing],
+        selectedNodeId: 'c1',
+        options: const CompilerOptions(),
+        chains: const [chain],
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final chained = outbounds.firstWhere((o) => o['tag'] == '⛓ 港转美');
+      expect(chained['detour'], '香港中转');
+      expect(chained['server'], '203.0.113.9');
+      final selector = outbounds.firstWhere((o) => o['tag'] == 'PROXY');
+      expect(selector['default'], '⛓ 港转美');
+      expect((selector['outbounds'] as List).contains('⛓ 港转美'), isTrue);
+    });
+
     test('开启 TUN 与 Fake-IP 时应正确生成 tun-in、dns-fakeip 与 SRS 分流规则', () {
       const node = ProxyNode(
         id: 'hk0001',
@@ -117,6 +161,51 @@ proxies:
 
       final route = config['route'] as Map<String, dynamic>;
       expect(route['final'], 'PROXY');
+    });
+
+    test('SOCKS5 与 HTTPS 代理应正确编译 username/password 与 tls 字段', () {
+      const socksNode = ProxyNode(
+        id: 'sk1',
+        name: '美国SOCKS5',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '198.51.100.10',
+        serverPort: 1080,
+        uuid: 'alice',
+        password: 's3cr3t:pw',
+      );
+      const httpsNode = ProxyNode(
+        id: 'ht1',
+        name: '日本HTTPS',
+        regionCode: 'JP',
+        protocol: ProxyProtocol.http,
+        protocolBadge: 'HTTPS',
+        server: 'jp-proxy.net',
+        serverPort: 8443,
+        uuid: 'bob',
+        password: 'pw2',
+        tlsEnabled: true,
+        sni: 'jp-proxy.net',
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [socksNode, httpsNode],
+        selectedNodeId: 'sk1',
+        options: const CompilerOptions(),
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final sk = outbounds.firstWhere((o) => o['tag'] == '美国SOCKS5');
+      expect(sk['type'], 'socks');
+      expect(sk['username'], 'alice');
+      expect(sk['password'], 's3cr3t:pw');
+      expect(sk.containsKey('tls'), isFalse);
+
+      final ht = outbounds.firstWhere((o) => o['tag'] == '日本HTTPS');
+      expect(ht['type'], 'http');
+      expect(ht['username'], 'bob');
+      expect(ht['password'], 'pw2');
+      expect((ht['tls'] as Map)['enabled'], isTrue);
     });
   });
 }

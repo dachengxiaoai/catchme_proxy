@@ -98,4 +98,72 @@ class AppFileHelper {
       return null;
     }
   }
+
+  /// 查询当前 Windows / macOS 是否已开启开机自启
+  static Future<bool> isLaunchAtStartupEnabled() async {
+    try {
+      if (Platform.isWindows) {
+        final res = await Process.run(
+          'reg',
+          ['query', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run', '/v', 'CatchMeProxy'],
+        );
+        return res.exitCode == 0;
+      } else if (Platform.isMacOS) {
+        final home = Platform.environment['HOME'] ?? '';
+        if (home.isEmpty) return false;
+        return File(p.join(home, 'Library', 'LaunchAgents', 'com.catchme.proxy.plist')).existsSync();
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// 设置或取消 Windows / macOS 开机自启
+  static Future<bool> setLaunchAtStartup(bool enabled) async {
+    try {
+      if (Platform.isWindows) {
+        const regPath = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
+        if (enabled) {
+          final exePath = Platform.resolvedExecutable;
+          final res = await Process.run(
+            'reg',
+            ['add', regPath, '/v', 'CatchMeProxy', '/t', 'REG_SZ', '/d', '"$exePath"', '/f'],
+          );
+          return res.exitCode == 0;
+        } else {
+          final res = await Process.run('reg', ['delete', regPath, '/v', 'CatchMeProxy', '/f']);
+          return res.exitCode == 0 || res.stderr.toString().isNotEmpty;
+        }
+      } else if (Platform.isMacOS) {
+        final home = Platform.environment['HOME'] ?? '';
+        if (home.isEmpty) return false;
+        final agentDir = Directory(p.join(home, 'Library', 'LaunchAgents'));
+        final plistFile = File(p.join(agentDir.path, 'com.catchme.proxy.plist'));
+        if (enabled) {
+          if (!await agentDir.exists()) await agentDir.create(recursive: true);
+          final exePath = Platform.resolvedExecutable;
+          final plistContent = '''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.catchme.proxy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$exePath</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+''';
+          await plistFile.writeAsString(plistContent);
+          return true;
+        } else {
+          if (await plistFile.exists()) await plistFile.delete();
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
 }

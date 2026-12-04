@@ -149,7 +149,12 @@ class DashboardPage extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        SignalLatencyBadge(latencyMs: activeNode.latencyMs, palette: palette),
+                        SignalLatencyBadge(
+                          latencyMs: (appState.connected && appState.liveLatencyMs > 0)
+                              ? appState.liveLatencyMs
+                              : activeNode.latencyMs,
+                          palette: palette,
+                        ),
                       ],
                     ),
                   ),
@@ -245,7 +250,7 @@ class DashboardPage extends ConsumerWidget {
                           valueColor: palette.accentPrimary,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _MetricMiniTile(
                           palette: palette,
@@ -255,11 +260,38 @@ class DashboardPage extends ConsumerWidget {
                           valueColor: palette.success,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () async {
+                            if (!appState.connected) return;
+                            onShowToast('正在刷新实时延迟...');
+                            await ctrl.refreshLiveLatency();
+                          },
+                          child: _MetricMiniTile(
+                            palette: palette,
+                            dotColor: !appState.connected
+                                ? palette.textMuted
+                                : (appState.liveLatencyMs > 0 && appState.liveLatencyMs < 150
+                                    ? palette.success
+                                    : (appState.liveLatencyMs > 0 ? palette.warning : palette.danger)),
+                            title: '实时延迟',
+                            value: !appState.connected
+                                ? '--'
+                                : (appState.liveLatencyMs > 0 ? '${appState.liveLatencyMs} ms' : '测速中'),
+                            valueColor: !appState.connected
+                                ? palette.textMuted
+                                : (appState.liveLatencyMs > 0 && appState.liveLatencyMs < 150
+                                    ? palette.success
+                                    : (appState.liveLatencyMs > 0 ? palette.warning : palette.textPrimary)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _MetricMiniTile(
                           palette: palette,
-                          title: '本次消耗流量',
+                          title: '本次消耗',
                           value: '${appState.sessionTotalGB.toStringAsFixed(2)} GB',
                           valueColor: palette.textPrimary,
                         ),

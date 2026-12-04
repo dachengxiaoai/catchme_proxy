@@ -4,9 +4,10 @@ build/
 dist/
 .flutter-plugins
 .flutter-plugins-dependencies
+pubspec.lock
+cores/*.exe
 cores/*.log
 cores/cache.db
-
-# IDE
+cores/rules/*.srs
 .idea/
 *.iml

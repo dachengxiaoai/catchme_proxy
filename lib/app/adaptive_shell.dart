@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/models/proxy_models.dart';
 import '../core/state/app_controller.dart';
@@ -22,7 +23,132 @@ class AdaptiveProxyShell extends ConsumerStatefulWidget {
 }
 
 class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
+  static const MethodChannel _windowChannel = MethodChannel('com.catchme.proxy/window');
   int _activeIndex = 0;
+  bool _closeDialogShowing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _windowChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onCloseRequested') {
+        _showCloseChoiceDialog();
+      } else if (call.method == 'onTrayExitRequested') {
+        await _performFullExit();
+      }
+    });
+  }
+
+  Future<void> _performFullExit() async {
+    await ref.read(appControllerProvider.notifier).shutdownForExit();
+    try {
+      await _windowChannel.invokeMethod('exitApp');
+    } catch (_) {}
+  }
+
+  void _showCloseChoiceDialog() {
+    if (!mounted || _closeDialogShowing) return;
+    _closeDialogShowing = true;
+    final palette = SkinPalette.of(ref.read(appControllerProvider).skin);
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: palette.surfaceSolid,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: palette.borderStrong),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        gradient: palette.brandGradient,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.power_settings_new_rounded, color: Colors.white, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '关闭窗口提示',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            '请选择最小化到后台托盘运行，或完全退出程序',
+                            style: TextStyle(fontSize: 11, color: palette.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: palette.brandGradient,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: ElevatedButton.icon(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      try {
+                        await _windowChannel.invokeMethod('hideToTray');
+                      } catch (_) {}
+                    },
+                    icon: const Icon(Icons.minimize_rounded, size: 17, color: Colors.white),
+                    label: const Text(
+                      '关闭页面并保留后台运行（最小化到托盘）',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.transparent,
+                      shadowColor: Colors.transparent,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    Navigator.of(ctx).pop();
+                    await _performFullExit();
+                  },
+                  icon: Icon(Icons.exit_to_app_rounded, size: 17, color: palette.danger),
+                  label: Text(
+                    '完全退出程序（断开代理并还原网络）',
+                    style: TextStyle(color: palette.danger, fontWeight: FontWeight.w700, fontSize: 12),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: palette.danger.withValues(alpha: 0.45)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() => _closeDialogShowing = false);
+  }
 
   void _showToast(String message) {
     if (!mounted) return;

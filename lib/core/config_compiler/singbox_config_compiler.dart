@@ -48,11 +48,13 @@ class SingBoxConfigCompiler {
     required List<ProxyNode> nodes,
     required String? selectedNodeId,
     required CompilerOptions options,
+    List<ProxyChain> chains = const [],
   }) {
     final map = compileMap(
       nodes: nodes,
       selectedNodeId: selectedNodeId,
       options: options,
+      chains: chains,
     );
     return const JsonEncoder.withIndent('  ').convert(map);
   }
@@ -77,10 +79,29 @@ class SingBoxConfigCompiler {
     return idToTag;
   }
 
+  /// 链式代理 Tag 映射（以 ⛓ 前缀区分，保证与普通节点不冲突）
+  static Map<String, String> buildChainTagMap(List<ProxyChain> chains) {
+    final Map<String, String> m = {};
+    final Set<String> used = {};
+    for (final c in chains) {
+      final base = '⛓ ${c.name.trim().isEmpty ? '链式代理' : c.name.trim()}';
+      String tag = base;
+      int s = 2;
+      while (used.contains(tag)) {
+        tag = '$base #$s';
+        s++;
+      }
+      used.add(tag);
+      m[c.id] = tag;
+    }
+    return m;
+  }
+
   static Map<String, dynamic> compileMap({
     required List<ProxyNode> nodes,
     required String? selectedNodeId,
     required CompilerOptions options,
+    List<ProxyChain> chains = const [],
   }) {
     // 过滤 sing-box 不支持的旧式 mKCP 节点以及演示用 .example.com 假节点（当存在真实节点时）
     final supportedNodes = nodes.where((n) => n.transportType.toLowerCase() != 'kcp').toList();
@@ -92,8 +113,37 @@ class SingBoxConfigCompiler {
     final tagMap = buildUniqueTagMap(effectiveNodes);
     final nodeTags = effectiveNodes.map((n) => tagMap[n.id]!).toList();
 
+    // 编译链式代理：克隆落地节点为独立 outbound，并通过 detour 指向前置节点
+    final chainTagMap = buildChainTagMap(chains);
+    final List<String> chainTags = [];
+    final List<Map<String, dynamic>> chainOutbounds = [];
+    final List<Map<String, dynamic>> chainEndpoints = [];
+    for (final c in chains) {
+      final landing = ProxyChain.resolveNode(effectiveNodes, c.landingNodeId, c.landingKey);
+      if (landing == null) continue;
+      String? frontTag;
+      if (c.frontNodeId == ProxyChain.autoBestId) {
+        frontTag = 'AUTO-BEST';
+      } else {
+        final front = ProxyChain.resolveNode(effectiveNodes, c.frontNodeId, c.frontKey);
+        if (front == null || front.id == landing.id) continue;
+        frontTag = tagMap[front.id];
+      }
+      if (frontTag == null) continue;
+      final tag = chainTagMap[c.id]!;
+      if (landing.protocol == ProxyProtocol.wireguard) {
+        chainEndpoints.add(_compileWireGuardEndpoint(landing, tag)..['detour'] = frontTag);
+      } else {
+        chainOutbounds.add(_compileSingleOutbound(landing, tag)..['detour'] = frontTag);
+      }
+      chainTags.add(tag);
+    }
+
     final selectedNode = effectiveNodes.where((n) => n.id == selectedNodeId).firstOrNull;
-    final defaultProxyTarget = selectedNode != null ? tagMap[selectedNode.id]! : 'AUTO-BEST';
+    final selectedChainTag = selectedNodeId == null ? null : chainTagMap[selectedNodeId];
+    final String defaultProxyTarget = (selectedChainTag != null && chainTags.contains(selectedChainTag))
+        ? selectedChainTag
+        : (selectedNode != null ? tagMap[selectedNode.id]! : 'AUTO-BEST');
 
     final wgNodes = effectiveNodes.where((n) => n.protocol == ProxyProtocol.wireguard).toList();
     final nonWgNodes = effectiveNodes.where((n) => n.protocol != ProxyProtocol.wireguard).toList();
@@ -105,13 +155,16 @@ class SingBoxConfigCompiler {
       },
       'dns': _buildDnsSection(options),
       'inbounds': _buildInbounds(options),
-      if (wgNodes.isNotEmpty)
-        'endpoints': wgNodes.map((n) => _compileWireGuardEndpoint(n, tagMap[n.id]!)).toList(),
+      if (wgNodes.isNotEmpty || chainEndpoints.isNotEmpty)
+        'endpoints': [
+          ...wgNodes.map((n) => _compileWireGuardEndpoint(n, tagMap[n.id]!)),
+          ...chainEndpoints,
+        ],
       'outbounds': [
         {
           'type': 'selector',
           'tag': 'PROXY',
-          'outbounds': ['AUTO-BEST', ...nodeTags, 'DIRECT'],
+          'outbounds': ['AUTO-BEST', ...chainTags, ...nodeTags, 'DIRECT'],
           'default': defaultProxyTarget,
           'interrupt_exist_connections': true,
         },
@@ -126,6 +179,7 @@ class SingBoxConfigCompiler {
           'idle_timeout': '30m',
         },
         ...nonWgNodes.map((n) => _compileSingleOutbound(n, tagMap[n.id]!)),
+        ...chainOutbounds,
         {'type': 'direct', 'tag': 'DIRECT'},
       ],
       'route': _buildRouteSection(options),
@@ -449,13 +503,15 @@ class SingBoxConfigCompiler {
       case ProxyProtocol.http:
       case ProxyProtocol.naive:
       case ProxyProtocol.ssh:
+        final isHttp = n.protocol == ProxyProtocol.http;
         return {
-          'type': n.protocol == ProxyProtocol.http ? 'http' : 'socks',
+          'type': isHttp ? 'http' : 'socks',
           'tag': tag,
           'server': n.server,
           'server_port': n.serverPort,
           if (n.uuid != null && n.uuid!.isNotEmpty) 'username': n.uuid,
           if (n.password != null && n.password!.isNotEmpty) 'password': n.password,
+          if (isHttp && n.tlsEnabled) 'tls': _buildTlsObject(n),
         };
     }
   }

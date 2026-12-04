@@ -39,7 +39,10 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
   final _manualHostCtrl = TextEditingController(text: 'tyo-direct.catchme.network');
   final _manualPortCtrl = TextEditingController(text: '443');
   final _manualSecretCtrl = TextEditingController(text: 'a81f49c0-9d21-48b2-b712-90c82e114af0');
+  final _manualUsernameCtrl = TextEditingController();
+  final _manualPasswordCtrl = TextEditingController();
   final _manualSniCtrl = TextEditingController(text: 'www.apple.com');
+  bool _manualHttpTls = false;
 
   @override
   void dispose() {
@@ -49,6 +52,8 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
     _manualHostCtrl.dispose();
     _manualPortCtrl.dispose();
     _manualSecretCtrl.dispose();
+    _manualUsernameCtrl.dispose();
+    _manualPasswordCtrl.dispose();
     _manualSniCtrl.dispose();
     super.dispose();
   }
@@ -366,6 +371,9 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
   }
 
   Widget _buildManualNodeTab(SkinPalette p) {
+    final isSocksOrHttp = _manualProto == ProxyProtocol.socks || _manualProto == ProxyProtocol.http;
+    final isHttp = _manualProto == ProxyProtocol.http;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -392,14 +400,25 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
                 );
               }).toList(),
               onChanged: (v) {
-                if (v != null) setState(() => _manualProto = v);
+                if (v != null) {
+                  setState(() {
+                    _manualProto = v;
+                    if (v == ProxyProtocol.socks && (_manualPortCtrl.text == '443' || _manualPortCtrl.text == '8080')) {
+                      _manualPortCtrl.text = '1080';
+                    } else if (v == ProxyProtocol.http && (_manualPortCtrl.text == '443' || _manualPortCtrl.text == '1080')) {
+                      _manualPortCtrl.text = '8080';
+                    } else if (v != ProxyProtocol.socks && v != ProxyProtocol.http && (_manualPortCtrl.text == '1080' || _manualPortCtrl.text == '8080')) {
+                      _manualPortCtrl.text = '443';
+                    }
+                  });
+                }
               },
             ),
           ),
         ),
         const SizedBox(height: 10),
         _fieldLabel('节点显示名称', p),
-        _styledInput(_manualNameCtrl, '例如：日本东京自建专线', p),
+        _styledInput(_manualNameCtrl, '例如：美国住宅落地 / 日本东京自建专线', p),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -419,18 +438,63 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _fieldLabel('端口', p),
-                  _styledInput(_manualPortCtrl, '443', p, monospace: true),
+                  _styledInput(_manualPortCtrl, isSocksOrHttp ? '1080' : '443', p, monospace: true),
                 ],
               ),
             ),
           ],
         ),
         const SizedBox(height: 10),
-        _fieldLabel('UUID / 密码 / 私钥', p),
-        _styledInput(_manualSecretCtrl, '输入认证密钥或 UUID', p, monospace: true),
-        const SizedBox(height: 10),
-        _fieldLabel('TLS SNI 伪装域名', p),
-        _styledInput(_manualSniCtrl, 'www.apple.com', p, monospace: true),
+        if (isSocksOrHttp) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _fieldLabel('用户名 (可选)', p),
+                    _styledInput(_manualUsernameCtrl, '留空表示无认证', p, monospace: true),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _fieldLabel('密码 (可选)', p),
+                    _styledInput(_manualPasswordCtrl, '留空表示无认证', p, monospace: true),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (isHttp) ...[
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('启用 TLS (HTTPS 代理)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.textPrimary)),
+                Switch.adaptive(
+                  value: _manualHttpTls,
+                  activeTrackColor: p.accentPrimary,
+                  onChanged: (v) => setState(() => _manualHttpTls = v),
+                ),
+              ],
+            ),
+            if (_manualHttpTls) ...[
+              const SizedBox(height: 6),
+              _fieldLabel('TLS SNI 域名 (可选)', p),
+              _styledInput(_manualSniCtrl, '留空默认使用服务器地址', p, monospace: true),
+            ],
+          ],
+        ] else ...[
+          _fieldLabel('UUID / 密码 / 私钥', p),
+          _styledInput(_manualSecretCtrl, '输入认证密钥或 UUID', p, monospace: true),
+          const SizedBox(height: 10),
+          _fieldLabel('TLS SNI 伪装域名', p),
+          _styledInput(_manualSniCtrl, 'www.apple.com', p, monospace: true),
+        ],
         const SizedBox(height: 16),
         Align(
           alignment: Alignment.centerRight,
@@ -442,18 +506,35 @@ class _ImportModalSheetState extends ConsumerState<ImportModalSheet> {
             child: ElevatedButton(
               onPressed: () async {
                 final name = _manualNameCtrl.text.trim().isEmpty ? '自建节点' : _manualNameCtrl.text.trim();
+                final host = _manualHostCtrl.text.trim();
+                final defaultPort = _manualProto == ProxyProtocol.socks
+                    ? 1080
+                    : (_manualProto == ProxyProtocol.http ? 8080 : 443);
+                final port = int.tryParse(_manualPortCtrl.text.trim()) ?? defaultPort;
+
+                final String? userOrUuid = isSocksOrHttp
+                    ? (_manualUsernameCtrl.text.trim().isEmpty ? null : _manualUsernameCtrl.text.trim())
+                    : _manualSecretCtrl.text.trim();
+                final String? pass = isSocksOrHttp
+                    ? (_manualPasswordCtrl.text.trim().isEmpty ? null : _manualPasswordCtrl.text.trim())
+                    : _manualSecretCtrl.text.trim();
+                final bool useTls = isSocksOrHttp ? (isHttp && _manualHttpTls) : true;
+                final String? sni = useTls
+                    ? (_manualSniCtrl.text.trim().isEmpty ? host : _manualSniCtrl.text.trim())
+                    : null;
+
                 final node = ProxyNode(
                   id: 'manual_${DateTime.now().millisecondsSinceEpoch}',
                   name: name,
                   regionCode: ProxyNode.inferRegionCode(name),
                   protocol: _manualProto,
-                  protocolBadge: _manualProto.displayName,
-                  server: _manualHostCtrl.text.trim(),
-                  serverPort: int.tryParse(_manualPortCtrl.text.trim()) ?? 443,
-                  uuid: _manualSecretCtrl.text.trim(),
-                  password: _manualSecretCtrl.text.trim(),
-                  tlsEnabled: true,
-                  sni: _manualSniCtrl.text.trim(),
+                  protocolBadge: isHttp ? (useTls ? 'HTTPS' : 'HTTP') : _manualProto.displayName,
+                  server: host,
+                  serverPort: port,
+                  uuid: userOrUuid,
+                  password: pass,
+                  tlsEnabled: useTls,
+                  sni: sni,
                   multiplier: '自建',
                 );
                 final msg = await ref.read(appControllerProvider.notifier).addManualNode(node);

@@ -69,6 +69,17 @@ class SettingsPage extends ConsumerWidget {
             children: [
               _SettingSwitchRow(
                 palette: palette,
+                title: '开机自动启动 (Windows / macOS)',
+                subtitle: '系统登录桌面时自动静默启动「你追我呀 Proxy」，无需每次手动打开客户端',
+                value: appState.launchAtStartup,
+                onChanged: (v) async {
+                  final msg = await ctrl.updateLaunchAtStartup(v);
+                  onShowToast(msg);
+                },
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              _SettingSwitchRow(
+                palette: palette,
                 title: 'Fake-IP 极速防污染 DNS 引擎 (强烈推荐)',
                 subtitle: '国内域名走 223.5.5.5 DoH 直连解析，海外域名映射 198.18.0.0/15 远端无污染解析，彻底杜绝 DNS/WebRTC 泄漏',
                 value: appState.fakeIpEnabled,

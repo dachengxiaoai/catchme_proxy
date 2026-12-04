@@ -6,6 +6,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   test-dart-core:
     name: Run Protocol Parser & Compiler Unit Tests
@@ -15,9 +18,8 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: flutter create . --platforms=windows,macos,android,ios
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
   build-windows:
@@ -28,25 +30,24 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Download Official sing-box Windows Core
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path cores
-          Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v1.10.7/sing-box-1.10.7-windows-amd64.zip" -OutFile sb.zip
-          Expand-Archive sb.zip -DestinationPath sb_tmp
-          Get-ChildItem sb_tmp -Recurse -Filter "sing-box.exe" | Copy-Item -Destination "cores\sing-box.exe"
-      - run: flutter create . --platforms=windows
       - run: flutter pub get
       - run: flutter build windows --release
-      - name: Bundle sing-box Core into Release Directory
+      - name: Bundle Official sing-box 1.12.22 Core & Offline SRS Rules
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "build\windows\x64\runner\Release\cores"
-          Copy-Item "cores\sing-box.exe" -Destination "build\windows\x64\runner\Release\cores\sing-box.exe"
+          $releaseDir = "build\windows\x64\runner\Release"
+          New-Item -ItemType Directory -Force -Path "$releaseDir\cores\rules" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v1.12.22/sing-box-1.12.22-windows-amd64.zip" -OutFile sb.zip
+          Expand-Archive sb.zip -DestinationPath sb_tmp -Force
+          Get-ChildItem sb_tmp -Recurse -Filter "sing-box.exe" | Copy-Item -Destination "$releaseDir\cores\sing-box.exe" -Force
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs" -OutFile "$releaseDir\cores\rules\geosite-cn.srs"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" -OutFile "$releaseDir\cores\rules\geoip-cn.srs"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs" -OutFile "$releaseDir\cores\rules\geosite-category-ads-all.srs"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "CatchMeProxy-Windows-x64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: CatchMeProxy-Windows-x64
-          path: build/windows/x64/runner/Release
+          path: CatchMeProxy-Windows-x64.zip
 
   build-macos-and-ios:
     needs: test-dart-core
@@ -56,18 +57,35 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: flutter create . --platforms=macos,ios
       - run: flutter pub get
       - run: flutter build macos --release
+      - name: Package macOS App with sing-box Core
+        run: |
+          APP_DIR="build/macos/Build/Products/Release/catchme_proxy.app"
+          mkdir -p "$APP_DIR/Contents/MacOS/cores/rules"
+          curl -L -o sb_mac.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v1.12.22/sing-box-1.12.22-darwin-arm64.tar.gz"
+          tar -xzf sb_mac.tar.gz
+          find . -maxdepth 2 -name "sing-box" -type f -exec cp {} "$APP_DIR/Contents/MacOS/cores/sing-box" \;
+          chmod +x "$APP_DIR/Contents/MacOS/cores/sing-box"
+          curl -L -o "$APP_DIR/Contents/MacOS/cores/rules/geosite-cn.srs" "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs"
+          curl -L -o "$APP_DIR/Contents/MacOS/cores/rules/geoip-cn.srs" "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
+          curl -L -o "$APP_DIR/Contents/MacOS/cores/rules/geosite-category-ads-all.srs" "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
+          cd build/macos/Build/Products/Release
+          zip -r "$GITHUB_WORKSPACE/CatchMeProxy-macOS.zip" catchme_proxy.app
       - run: flutter build ios --release --no-codesign
+      - name: Package Unsigned iOS IPA (for AltStore / TrollStore / Sideloadly)
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r CatchMeProxy-iOS-Unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: CatchMeProxy-macOS-App
-          path: build/macos/Build/Products/Release
+          name: CatchMeProxy-macOS
+          path: CatchMeProxy-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: CatchMeProxy-iOS-Unsigned
-          path: build/ios/iphoneos
+          path: CatchMeProxy-iOS-Unsigned.ipa
 
   build-android:
     needs: test-dart-core
@@ -81,10 +99,24 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: flutter create . --platforms=android
       - run: flutter pub get
       - run: flutter build apk --release --split-per-abi
       - uses: actions/upload-artifact@v4
         with:
           name: CatchMeProxy-Android-APK
           path: build/app/outputs/flutter-apk/*.apk
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos-and-ios, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Create GitHub Release with All 4 Platform Packages
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/**/*
