@@ -245,5 +245,54 @@ proxies:
       final route = cfg['route'] as Map<String, dynamic>;
       expect(route['auto_detect_interface'], isFalse);
     });
+
+    test('ProxyChain 更新与节点指纹匹配应在编辑节点后正确编译 detour', () {
+      const n1 = ProxyNode(
+        id: 'n1',
+        name: '前置节点',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'hk1.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+      const n2Edited = ProxyNode(
+        id: 'n2',
+        name: '美国住宅-已编辑',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.55',
+        serverPort: 1088,
+        uuid: 'user1',
+        password: 'pw1',
+      );
+      final c = const ProxyChain(
+        id: 'c1',
+        name: '旧名称',
+        frontNodeId: 'n1',
+        frontKey: '',
+        landingNodeId: 'n2',
+        landingKey: '',
+      ).copyWith(
+        name: '新链名称',
+        landingKey: ProxyChain.nodeKey(n2Edited),
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [n1, n2Edited],
+        selectedNodeId: 'c1',
+        options: const CompilerOptions(),
+        chains: [c],
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final chained = outbounds.firstWhere((o) => o['tag'] == '⛓ 新链名称');
+      expect(chained['server'], '203.0.113.55');
+      expect(chained['server_port'], 1088);
+      expect(chained['username'], 'user1');
+      expect(chained['detour'], '前置节点');
+    });
   });
 }

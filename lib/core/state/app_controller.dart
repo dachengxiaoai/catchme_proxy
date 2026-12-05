@@ -583,10 +583,91 @@ class AppController extends Notifier<ProxyAppState> {
     return '已创建链式代理「${chain.name}」并设为当前出口';
   }
 
+  Future<String> updateChain({
+    required String chainId,
+    required String name,
+    required String frontNodeId,
+    required String landingNodeId,
+  }) async {
+    if (frontNodeId == landingNodeId) return '前置代理与落地代理不能是同一个节点';
+    final landing = state.nodes.where((n) => n.id == landingNodeId).firstOrNull;
+    if (landing == null) return '请选择有效的落地节点';
+    final front = state.nodes.where((n) => n.id == frontNodeId).firstOrNull;
+    if (frontNodeId != ProxyChain.autoBestId && front == null) return '请选择有效的前置节点';
+
+    final resolvedName =
+        name.trim().isEmpty ? '${front?.name ?? '自动选优'} → ${landing.name}' : name.trim();
+    final updated = state.chains.map((c) {
+      if (c.id != chainId) return c;
+      return c.copyWith(
+        name: resolvedName,
+        frontNodeId: frontNodeId,
+        frontKey: front == null ? '' : ProxyChain.nodeKey(front),
+        landingNodeId: landingNodeId,
+        landingKey: ProxyChain.nodeKey(landing),
+      );
+    }).toList();
+
+    final clearedLatency = Map<String, int>.from(state.chainLatency)..remove(chainId);
+    state = state.copyWith(chains: updated, chainLatency: clearedLatency);
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已更新链式代理「$resolvedName」';
+  }
+
+  /// 对单条链式代理执行测速并更新其延迟
+  Future<String> testSingleChain(String chainId) async {
+    final chain = state.chains.where((c) => c.id == chainId).firstOrNull;
+    if (chain == null) return '未找到该链式代理';
+
+    int delayMs = -1;
+    if (state.connected && state.runningRealCore) {
+      final tagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
+      final tag = tagMap[chainId];
+      if (tag != null) {
+        delayMs = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 8000);
+      }
+    } else {
+      final landing = ProxyChain.resolveNode(state.nodes, chain.landingNodeId, chain.landingKey);
+      if (landing != null) {
+        final landMs = await _tcpPingNode(landing);
+        int frontMs = -1;
+        if (chain.frontNodeId == ProxyChain.autoBestId) {
+          final real = state.nodes.where((n) => !n.server.endsWith('.example.com')).toList();
+          final positives = real.where((n) => n.latencyMs > 0).map((n) => n.latencyMs).toList();
+          if (positives.isNotEmpty) {
+            positives.sort();
+            frontMs = positives.first;
+          } else if (real.isNotEmpty) {
+            frontMs = await _tcpPingNode(real.first);
+          }
+        } else {
+          final front = ProxyChain.resolveNode(state.nodes, chain.frontNodeId, chain.frontKey);
+          if (front != null) frontMs = await _tcpPingNode(front);
+        }
+        if (frontMs > 0 && landMs > 0) {
+          delayMs = frontMs + landMs;
+        }
+      }
+    }
+
+    final nextMap = Map<String, int>.from(state.chainLatency);
+    nextMap[chainId] = delayMs;
+    state = state.copyWith(chainLatency: nextMap);
+    return delayMs > 0
+        ? '链式代理「${chain.name}」测速完成：$delayMs ms'
+        : '链式代理「${chain.name}」测速超时';
+  }
+
   Future<String> removeChain(String chainId) async {
     final wasSelected = state.selectedNodeId == chainId;
+    final nextMap = Map<String, int>.from(state.chainLatency)..remove(chainId);
     state = state.copyWith(
       chains: state.chains.where((c) => c.id != chainId).toList(),
+      chainLatency: nextMap,
       selectedNodeId: wasSelected && state.nodes.isNotEmpty ? state.nodes.first.id : null,
     );
     await _persistState();
@@ -601,48 +682,87 @@ class AppController extends Notifier<ProxyAppState> {
     state = state.copyWith(sortByLatency: !state.sortByLatency);
   }
 
-  /// 并发执行全节点真连接 URL-Test 测速
+  Future<int> _tcpPingNode(ProxyNode node) async {
+    final sw = Stopwatch()..start();
+    try {
+      final socket = await Socket.connect(
+        node.server,
+        node.serverPort,
+        timeout: const Duration(milliseconds: 2800),
+      );
+      sw.stop();
+      await socket.close();
+      return sw.elapsedMilliseconds;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  /// 并发执行全节点与全部链式代理的真连接 URL-Test 测速
   Future<void> runUrlLatencyTests() async {
     if (state.testingLatency) return;
     state = state.copyWith(testingLatency: true);
 
     final realNodes = state.nodes.where((n) => !n.server.endsWith('.example.com')).toList();
     final tagMap = SingBoxConfigCompiler.buildUniqueTagMap(realNodes);
+    final chainTagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
 
-    final updated = await Future.wait(state.nodes.map((node) async {
+    // 1. 并发测速所有普通节点与（若已连接）所有链式代理
+    final nodeFuture = Future.wait(state.nodes.map((node) async {
       if (node.server.endsWith('.example.com')) return node;
 
       if (state.connected && state.runningRealCore) {
         final tag = tagMap[node.id];
         if (tag != null) {
-          final delay = await _clashApi.testNodeUrlDelay(tag);
+          final delay = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 5000);
           return node.copyWith(latencyMs: delay);
         }
       }
-
-      final sw = Stopwatch()..start();
-      try {
-        final socket = await Socket.connect(
-          node.server,
-          node.serverPort,
-          timeout: const Duration(milliseconds: 2800),
-        );
-        sw.stop();
-        await socket.close();
-        return node.copyWith(latencyMs: sw.elapsedMilliseconds);
-      } catch (_) {
-        return node.copyWith(latencyMs: -1);
-      }
+      final tcpMs = await _tcpPingNode(node);
+      return node.copyWith(latencyMs: tcpMs);
     }));
 
-    state = state.copyWith(nodes: updated, testingLatency: false);
+    Future<Map<String, int>>? connectedChainsFuture;
     if (state.connected && state.runningRealCore && state.chains.isNotEmpty) {
-      final ctm = SingBoxConfigCompiler.buildChainTagMap(state.chains);
-      final entries = await Future.wait(state.chains.map(
-        (c) async => MapEntry(c.id, await _clashApi.testNodeUrlDelay(ctm[c.id]!)),
-      ));
-      state = state.copyWith(chainLatency: Map.fromEntries(entries));
+      connectedChainsFuture = Future.wait(state.chains.map((c) async {
+        final tag = chainTagMap[c.id];
+        if (tag == null) return MapEntry(c.id, -1);
+        final delay = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 8000);
+        return MapEntry(c.id, delay);
+      })).then(Map.fromEntries);
     }
+
+    final updatedNodes = await nodeFuture;
+
+    // 2. 汇总链式代理延迟（已连接取真连接 HTTP 204 测速；未连接按前置+落地 TCP 估算）
+    Map<String, int> updatedChainLatencies = Map.from(state.chainLatency);
+    if (connectedChainsFuture != null) {
+      updatedChainLatencies = await connectedChainsFuture;
+    } else if (state.chains.isNotEmpty) {
+      final positiveDelays =
+          updatedNodes.where((n) => !n.server.endsWith('.example.com') && n.latencyMs > 0).map((n) => n.latencyMs).toList()
+            ..sort();
+      final bestFrontMs = positiveDelays.isNotEmpty ? positiveDelays.first : -1;
+
+      for (final c in state.chains) {
+        final landing = ProxyChain.resolveNode(updatedNodes, c.landingNodeId, c.landingKey);
+        final landMs = landing?.latencyMs ?? -1;
+        int frontMs;
+        if (c.frontNodeId == ProxyChain.autoBestId) {
+          frontMs = bestFrontMs;
+        } else {
+          final front = ProxyChain.resolveNode(updatedNodes, c.frontNodeId, c.frontKey);
+          frontMs = front?.latencyMs ?? -1;
+        }
+        updatedChainLatencies[c.id] = (frontMs > 0 && landMs > 0) ? (frontMs + landMs) : -1;
+      }
+    }
+
+    state = state.copyWith(
+      nodes: updatedNodes,
+      chainLatency: updatedChainLatencies,
+      testingLatency: false,
+    );
     _persistState();
     unawaited(resolveNodesIpLocations());
   }
@@ -859,6 +979,110 @@ class AppController extends Notifier<ProxyAppState> {
     await _persistState();
     unawaited(resolveNodesIpLocations());
     return '已保存自建节点「${node.name}」(${node.protocolBadge})';
+  }
+
+  /// 更新任意已有节点配置，同步刷新引用它的链式代理并热重载内核
+  Future<String> updateNode(ProxyNode updatedNode) async {
+    final oldNode = state.nodes.where((n) => n.id == updatedNode.id).firstOrNull;
+    final serverChanged = oldNode == null || oldNode.server != updatedNode.server;
+    final normalized = serverChanged ? updatedNode.copyWith(clearGeo: true) : updatedNode;
+
+    final updatedNodes = state.nodes.map((n) => n.id == normalized.id ? normalized : n).toList();
+    final newKey = ProxyChain.nodeKey(normalized);
+    final updatedChains = state.chains.map((c) {
+      final updateFront = c.frontNodeId == normalized.id;
+      final updateLanding = c.landingNodeId == normalized.id;
+      if (!updateFront && !updateLanding) return c;
+      return c.copyWith(
+        frontKey: updateFront ? newKey : null,
+        landingKey: updateLanding ? newKey : null,
+      );
+    }).toList();
+
+    state = state.copyWith(nodes: updatedNodes, chains: updatedChains);
+    await _persistState();
+    if (serverChanged) {
+      unawaited(resolveNodesIpLocations());
+    }
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已更新节点「${normalized.name}」(${normalized.protocolBadge})';
+  }
+
+  /// 删除指定节点，并自动切换选中或重载内核
+  Future<String> deleteNode(String nodeId) async {
+    final target = state.nodes.where((n) => n.id == nodeId).firstOrNull;
+    if (target == null) return '未找到该节点';
+
+    final remaining = state.nodes.where((n) => n.id != nodeId).toList();
+    final nextSelected = state.selectedNodeId == nodeId
+        ? (remaining.isNotEmpty ? remaining.first.id : null)
+        : state.selectedNodeId;
+
+    state = state.copyWith(nodes: remaining, selectedNodeId: nextSelected);
+    await _persistState();
+
+    if (state.connected) {
+      final hasRealLeft = remaining.any((n) => !n.server.endsWith('.example.com'));
+      await toggleConnection();
+      if (hasRealLeft) {
+        await toggleConnection();
+      }
+    }
+    return '已删除节点「${target.name}」';
+  }
+
+  /// 编辑订阅名称与订阅地址
+  Future<String> updateProfile({
+    required String profileId,
+    required String name,
+    String? url,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) return '订阅名称不能为空';
+    final updated = state.profiles.map((p) {
+      if (p.id != profileId) return p;
+      return p.copyWith(
+        name: trimmedName,
+        url: url?.trim(),
+      );
+    }).toList();
+    state = state.copyWith(profiles: updated);
+    await _persistState();
+    return '已更新订阅「$trimmedName」';
+  }
+
+  /// 删除订阅及仅属于该订阅的节点（保留自建/手动节点）
+  Future<String> deleteProfile(String profileId) async {
+    final target = state.profiles.where((p) => p.id == profileId).firstOrNull;
+    if (target == null) return '未找到该订阅';
+
+    final remainingProfiles = state.profiles.where((p) => p.id != profileId).toList();
+    if (target.active && remainingProfiles.isNotEmpty) {
+      remainingProfiles[0] = remainingProfiles[0].copyWith(active: true);
+    }
+
+    final remainingNodes = state.nodes.where((n) => n.profileId != profileId).toList();
+    final selectedRemoved =
+        state.selectedNodeId != null && !remainingNodes.any((n) => n.id == state.selectedNodeId);
+
+    state = state.copyWith(
+      profiles: remainingProfiles,
+      nodes: remainingNodes,
+      selectedNodeId: selectedRemoved ? remainingNodes.firstOrNull?.id : state.selectedNodeId,
+    );
+    await _persistState();
+
+    if (state.connected) {
+      final hasRealLeft = remainingNodes.any((n) => !n.server.endsWith('.example.com'));
+      await toggleConnection();
+      if (hasRealLeft) {
+        await toggleConnection();
+      }
+    }
+    return '已删除订阅「${target.name}」';
   }
 
   void activateProfile(String profileId) {

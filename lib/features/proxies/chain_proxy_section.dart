@@ -4,14 +4,16 @@ import '../../app/theme/skin_tokens.dart';
 import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
 
-/// 链式代理配置区：前置代理(入口/中转) → 落地代理(出口)
+/// 链式代理配置区：前置代理(入口/中转) → 落地代理(出口)，支持增删改查与单条/批量测速
 class ChainProxySection extends ConsumerWidget {
   final SkinPalette palette;
+  final String searchQuery;
   final void Function(String message) onShowToast;
 
   const ChainProxySection({
     super.key,
     required this.palette,
+    this.searchQuery = '',
     required this.onShowToast,
   });
 
@@ -25,6 +27,15 @@ class ChainProxySection extends ConsumerWidget {
       if (id == ProxyChain.autoBestId) return '⚡ 自动选优组';
       return ProxyChain.resolveNode(appState.nodes, id, key)?.name ?? '（节点已失效）';
     }
+
+    final q = searchQuery.trim().toLowerCase();
+    final filteredChains = q.isEmpty
+        ? appState.chains
+        : appState.chains.where((c) {
+            final front = nodeLabel(c.frontNodeId, c.frontKey).toLowerCase();
+            final land = nodeLabel(c.landingNodeId, c.landingKey).toLowerCase();
+            return c.name.toLowerCase().contains(q) || front.contains(q) || land.contains(q);
+          }).toList();
 
     return GlassCard(
       palette: p,
@@ -47,7 +58,7 @@ class ChainProxySection extends ConsumerWidget {
                       Icon(Icons.link_rounded, size: 18, color: p.accentPrimary),
                       const SizedBox(width: 6),
                       Text(
-                        '链式代理 (${appState.chains.length})',
+                        '链式代理 (${filteredChains.length})',
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary),
                       ),
                     ],
@@ -62,7 +73,7 @@ class ChainProxySection extends ConsumerWidget {
               DecoratedBox(
                 decoration: BoxDecoration(gradient: p.brandGradient, borderRadius: BorderRadius.circular(12)),
                 child: ElevatedButton.icon(
-                  onPressed: () => _showCreateDialog(context, ref),
+                  onPressed: () => _showChainEditorDialog(context, ref),
                   icon: const Icon(Icons.add_link_rounded, size: 16, color: Colors.white),
                   label: const Text(
                     '新建链式代理',
@@ -77,8 +88,8 @@ class ChainProxySection extends ConsumerWidget {
               ),
             ],
           ),
-          if (appState.chains.isNotEmpty) const SizedBox(height: 14),
-          ...appState.chains.map((c) {
+          if (filteredChains.isNotEmpty) const SizedBox(height: 14),
+          ...filteredChains.map((c) {
             final selected = appState.selectedNodeId == c.id;
             final latency = appState.chainLatency[c.id];
             return Padding(
@@ -122,10 +133,28 @@ class ChainProxySection extends ConsumerWidget {
                     latency == null
                         ? Text('待测速', style: TextStyle(fontSize: 11, color: p.textMuted))
                         : SignalLatencyBadge(latencyMs: latency, palette: p),
+                    const SizedBox(width: 4),
                     IconButton(
-                      tooltip: '删除',
+                      tooltip: '测试该链路延迟',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () async {
+                        onShowToast('正在测试链式代理「${c.name}」...');
+                        final msg = await ctrl.testSingleChain(c.id);
+                        onShowToast(msg);
+                      },
+                      icon: Icon(Icons.speed_rounded, size: 18, color: p.accentPrimary),
+                    ),
+                    IconButton(
+                      tooltip: '编辑链式代理',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _showChainEditorDialog(context, ref, editing: c),
+                      icon: Icon(Icons.edit_outlined, size: 18, color: p.textMuted),
+                    ),
+                    IconButton(
+                      tooltip: '删除链式代理',
+                      visualDensity: VisualDensity.compact,
                       onPressed: () async => onShowToast(await ctrl.removeChain(c.id)),
-                      icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.textMuted),
+                      icon: Icon(Icons.delete_outline_rounded, size: 18, color: p.danger),
                     ),
                   ],
                 ),
@@ -155,7 +184,7 @@ class ChainProxySection extends ConsumerWidget {
     );
   }
 
-  void _showCreateDialog(BuildContext context, WidgetRef ref) {
+  void _showChainEditorDialog(BuildContext context, WidgetRef ref, {ProxyChain? editing}) {
     final p = palette;
     final nodes = ref
         .read(appControllerProvider)
@@ -168,8 +197,14 @@ class ChainProxySection extends ConsumerWidget {
     }
 
     String frontId = ProxyChain.autoBestId;
-    String landingId = nodes.first.id;
-    final nameCtrl = TextEditingController();
+    if (editing != null && editing.frontNodeId != ProxyChain.autoBestId) {
+      frontId = ProxyChain.resolveNode(nodes, editing.frontNodeId, editing.frontKey)?.id ?? nodes.first.id;
+    }
+    String landingId = editing != null
+        ? (ProxyChain.resolveNode(nodes, editing.landingNodeId, editing.landingKey)?.id ?? nodes.first.id)
+        : nodes.first.id;
+
+    final nameCtrl = TextEditingController(text: editing?.name ?? '');
 
     Widget dropdown({
       required String label,
@@ -238,7 +273,7 @@ class ChainProxySection extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '新建链式代理',
+                      editing == null ? '新建链式代理' : '编辑链式代理',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: p.textPrimary),
                     ),
                     const SizedBox(height: 4),
@@ -313,20 +348,28 @@ class ChainProxySection extends ConsumerWidget {
                                 ? null
                                 : () async {
                                     Navigator.of(ctx).pop();
-                                    final msg = await ref.read(appControllerProvider.notifier).addChain(
-                                          name: nameCtrl.text,
-                                          frontNodeId: frontId,
-                                          landingNodeId: landingId,
-                                        );
+                                    final ctrl = ref.read(appControllerProvider.notifier);
+                                    final msg = editing == null
+                                        ? await ctrl.addChain(
+                                            name: nameCtrl.text,
+                                            frontNodeId: frontId,
+                                            landingNodeId: landingId,
+                                          )
+                                        : await ctrl.updateChain(
+                                            chainId: editing.id,
+                                            name: nameCtrl.text,
+                                            frontNodeId: frontId,
+                                            landingNodeId: landingId,
+                                          );
                                     onShowToast(msg);
                                   },
                             style: ElevatedButton.styleFrom(
                               backgroundColor: Colors.transparent,
                               shadowColor: Colors.transparent,
                             ),
-                            child: const Text(
-                              '保存并启用',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+                            child: Text(
+                              editing == null ? '保存并启用' : '保存修改',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
                             ),
                           ),
                         ),

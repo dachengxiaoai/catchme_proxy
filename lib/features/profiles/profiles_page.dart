@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/skin_tokens.dart';
+import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
 
 class ProfilesPage extends ConsumerWidget {
@@ -133,17 +134,33 @@ class ProfilesPage extends ConsumerWidget {
                           ],
                         ),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final msg = await ctrl.refreshProfile(profile.id);
-                          onShowToast(msg);
-                        },
-                        icon: Icon(Icons.sync_rounded, size: 15, color: palette.textPrimary),
-                        label: Text('更新订阅', style: TextStyle(fontSize: 12, color: palette.textPrimary)),
-                        style: OutlinedButton.styleFrom(
-                          side: BorderSide(color: palette.borderSubtle),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
+                      Wrap(
+                        spacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final msg = await ctrl.refreshProfile(profile.id);
+                              onShowToast(msg);
+                            },
+                            icon: Icon(Icons.sync_rounded, size: 15, color: palette.textPrimary),
+                            label: Text('更新订阅', style: TextStyle(fontSize: 12, color: palette.textPrimary)),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: palette.borderSubtle),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '编辑订阅',
+                            onPressed: () => _showEditProfileDialog(context, ref, profile),
+                            icon: Icon(Icons.edit_outlined, size: 18, color: palette.textMuted),
+                          ),
+                          IconButton(
+                            tooltip: '删除订阅',
+                            onPressed: () => _confirmDeleteProfile(context, ref, profile, nodeCount),
+                            icon: Icon(Icons.delete_outline_rounded, size: 18, color: palette.danger),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -188,6 +205,144 @@ class ProfilesPage extends ConsumerWidget {
           );
         }),
       ],
+    );
+  }
+
+  void _showEditProfileDialog(BuildContext context, WidgetRef ref, SubscriptionProfile profile) {
+    final nameCtrl = TextEditingController(text: profile.name);
+    final urlCtrl = TextEditingController(text: profile.url ?? '');
+    final p = palette;
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: p.surfaceSolid,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: p.borderStrong),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('编辑订阅信息', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+                const SizedBox(height: 14),
+                Text('订阅名称', style: TextStyle(fontSize: 12, color: p.textMuted)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: nameCtrl,
+                  style: TextStyle(fontSize: 12, color: p.textPrimary),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: p.bgPrimary,
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: p.borderSubtle),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: p.accentPrimary),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text('订阅地址 URL', style: TextStyle(fontSize: 12, color: p.textMuted)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: urlCtrl,
+                  maxLines: 2,
+                  style: TextStyle(fontSize: 12, fontFamily: 'monospace', color: p.textPrimary),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: p.bgPrimary,
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: p.borderSubtle),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: p.accentPrimary),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text('取消', style: TextStyle(color: p.textMuted)),
+                    ),
+                    const SizedBox(width: 8),
+                    DecoratedBox(
+                      decoration: BoxDecoration(gradient: p.brandGradient, borderRadius: BorderRadius.circular(12)),
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          Navigator.of(ctx).pop();
+                          final msg = await ref.read(appControllerProvider.notifier).updateProfile(
+                                profileId: profile.id,
+                                name: nameCtrl.text,
+                                url: urlCtrl.text,
+                              );
+                          onShowToast(msg);
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          shadowColor: Colors.transparent,
+                        ),
+                        child: const Text('保存修改', style: TextStyle(color: Colors.white, fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _confirmDeleteProfile(
+    BuildContext context,
+    WidgetRef ref,
+    SubscriptionProfile profile,
+    int nodeCount,
+  ) {
+    final p = palette;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surfaceSolid,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: p.borderStrong),
+        ),
+        title: Text('确认删除订阅？', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.textPrimary)),
+        content: Text(
+          '将删除订阅「${profile.name}」及其关联的 $nodeCount 个节点（您手动添加的自建节点不受影响）。',
+          style: TextStyle(fontSize: 12, color: p.textMuted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('取消', style: TextStyle(color: p.textMuted)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              final msg = await ref.read(appControllerProvider.notifier).deleteProfile(profile.id);
+              onShowToast(msg);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: p.danger),
+            child: const Text('确认删除', style: TextStyle(color: Colors.white, fontSize: 12)),
+          ),
+        ],
+      ),
     );
   }
 }

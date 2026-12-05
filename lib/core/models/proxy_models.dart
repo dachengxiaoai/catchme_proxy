@@ -186,6 +186,7 @@ class ProxyNode {
     String? profileId,
     String? ipLocation,
     String? resolvedIp,
+    bool clearGeo = false,
   }) {
     return ProxyNode(
       id: id ?? this.id,
@@ -229,8 +230,8 @@ class ProxyNode {
       consumedBytes: consumedBytes ?? this.consumedBytes,
       multiplier: multiplier,
       profileId: profileId ?? this.profileId,
-      ipLocation: ipLocation ?? this.ipLocation,
-      resolvedIp: resolvedIp ?? this.resolvedIp,
+      ipLocation: clearGeo ? null : (ipLocation ?? this.ipLocation),
+      resolvedIp: clearGeo ? null : (resolvedIp ?? this.resolvedIp),
       rawSingBoxOutbound: rawSingBoxOutbound,
     );
   }
@@ -430,6 +431,7 @@ class SubscriptionProfile {
 
   SubscriptionProfile copyWith({
     String? name,
+    String? url,
     int? uploadBytes,
     int? downloadBytes,
     int? totalBytes,
@@ -441,7 +443,7 @@ class SubscriptionProfile {
       id: id,
       name: name ?? this.name,
       sourceFormat: sourceFormat,
-      url: url,
+      url: url ?? this.url,
       uploadBytes: uploadBytes ?? this.uploadBytes,
       downloadBytes: downloadBytes ?? this.downloadBytes,
       totalBytes: totalBytes ?? this.totalBytes,
@@ -577,6 +579,22 @@ class ProxyChain {
     }
     return null;
   }
+
+  ProxyChain copyWith({
+    String? name,
+    String? frontNodeId,
+    String? frontKey,
+    String? landingNodeId,
+    String? landingKey,
+  }) =>
+      ProxyChain(
+        id: id,
+        name: name ?? this.name,
+        frontNodeId: frontNodeId ?? this.frontNodeId,
+        frontKey: frontKey ?? this.frontKey,
+        landingNodeId: landingNodeId ?? this.landingNodeId,
+        landingKey: landingKey ?? this.landingKey,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
