@@ -33,6 +33,9 @@ class ProxyAppState {
   final bool testingLatency;
   final bool sortByLatency;
   final int liveLatencyMs;
+  final bool liveLatencyProbing;
+  final bool liveLatencyTcpOnly;
+  final List<int> liveLatencyHistory;
   final String? exitIpInfo;
 
   final double downSpeedKB;
@@ -79,6 +82,9 @@ class ProxyAppState {
     this.testingLatency = false,
     this.sortByLatency = false,
     this.liveLatencyMs = -1,
+    this.liveLatencyProbing = false,
+    this.liveLatencyTcpOnly = false,
+    this.liveLatencyHistory = const [],
     this.exitIpInfo,
     this.downSpeedKB = 0,
     this.upSpeedKB = 0,
@@ -185,6 +191,9 @@ class ProxyAppState {
     bool? testingLatency,
     bool? sortByLatency,
     int? liveLatencyMs,
+    bool? liveLatencyProbing,
+    bool? liveLatencyTcpOnly,
+    List<int>? liveLatencyHistory,
     String? exitIpInfo,
     double? downSpeedKB,
     double? upSpeedKB,
@@ -230,6 +239,9 @@ class ProxyAppState {
       testingLatency: testingLatency ?? this.testingLatency,
       sortByLatency: sortByLatency ?? this.sortByLatency,
       liveLatencyMs: liveLatencyMs ?? this.liveLatencyMs,
+      liveLatencyProbing: liveLatencyProbing ?? this.liveLatencyProbing,
+      liveLatencyTcpOnly: liveLatencyTcpOnly ?? this.liveLatencyTcpOnly,
+      liveLatencyHistory: liveLatencyHistory ?? this.liveLatencyHistory,
       exitIpInfo: exitIpInfo ?? this.exitIpInfo,
       downSpeedKB: downSpeedKB ?? this.downSpeedKB,
       upSpeedKB: upSpeedKB ?? this.upSpeedKB,
@@ -592,6 +604,9 @@ class AppController extends Notifier<ProxyAppState> {
         downSpeedKB: 0,
         upSpeedKB: 0,
         liveLatencyMs: -1,
+        liveLatencyProbing: false,
+        liveLatencyTcpOnly: false,
+        liveLatencyHistory: const [],
         exitIpInfo: '',
         clearAutoSelectedTag: true,
         statusBannerMessage: '已安全断开代理并还原系统网络',
@@ -649,6 +664,9 @@ class AppController extends Notifier<ProxyAppState> {
       runningRealCore: res.runningRealCore,
       uptimeSeconds: 0,
       liveLatencyMs: -1,
+      liveLatencyProbing: false,
+      liveLatencyTcpOnly: false,
+      liveLatencyHistory: const [],
       statusBannerMessage: finalMessage,
     );
     _consecutiveLiveLatencyFailures = 0;
@@ -1499,25 +1517,25 @@ class AppController extends Notifier<ProxyAppState> {
     return '修改开机自启设置失败，请检查系统权限';
   }
 
-  /// 刷新当前实际激活叶子节点/链路的实时延迟（防并发重叠、多端点回退、单次抖动容错并同步节点池）
+  /// 刷新当前实际激活叶子节点/链路的实时延迟（本地代理直连探针 -> Clash API 回退 -> 节点 TCP 保底 + 历史采样）
   Future<int> refreshLiveLatency({bool force = false}) async {
     if (!state.connected || !state.runningRealCore) return -1;
     if (_refreshingLiveLatency && !force) return state.liveLatencyMs;
 
     _refreshingLiveLatency = true;
+    state = state.copyWith(liveLatencyProbing: true);
+
+    List<int> appendHistory(List<int> prev, int sample) {
+      final next = [...prev, sample];
+      return next.length > 8 ? next.sublist(next.length - 8) : next;
+    }
+
     try {
       final leafTag = await _clashApi.resolveActiveLeafOutboundTag('PROXY');
       if (!state.connected || !state.runningRealCore) return -1;
 
       final targetTag = (leafTag != null && leafTag.isNotEmpty) ? leafTag : 'PROXY';
       final isChain = targetTag.startsWith('⛓') || state.activeChain != null;
-      final timeoutMs = isChain ? 8500 : 5500;
-
-      final delay = await _clashApi.testNodeUrlDelayWithFallback(
-        targetTag,
-        timeoutMs: timeoutMs,
-      );
-      if (!state.connected) return -1;
 
       String? syncedAutoTag;
       if (state.autoSelectLowestLatency &&
@@ -1529,27 +1547,43 @@ class AppController extends Notifier<ProxyAppState> {
         syncedAutoTag = leafTag;
       }
 
+      // 1. 优先通过本机代理端口 (127.0.0.1:mixedPort) 直连探测轻量 204（绕开特殊字符节点名 404 问题）
+      int delay = await ClashApiClient.probeLatencyViaLocalProxy(
+        proxyPort: state.mixedPort,
+        timeoutMs: isChain ? 6500 : 4500,
+      );
+      if (!state.connected) return -1;
+
+      // 2. 若本机端口探针未命中，回退使用 Clash API 多端点 URL-Test
+      if (delay <= 0) {
+        delay = await _clashApi.testNodeUrlDelayWithFallback(
+          targetTag,
+          timeoutMs: isChain ? 8000 : 5000,
+        );
+        if (!state.connected) return -1;
+      }
+
+      final realList = state.realNodes;
+      final nodeTagMap = SingBoxConfigCompiler.buildUniqueTagMap(realList);
+      final chainTagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
+
+      String? matchedNodeId;
+      for (final entry in nodeTagMap.entries) {
+        if (entry.value == targetTag) {
+          matchedNodeId = entry.key;
+          break;
+        }
+      }
+      String? matchedChainId;
+      for (final entry in chainTagMap.entries) {
+        if (entry.value == targetTag) {
+          matchedChainId = entry.key;
+          break;
+        }
+      }
+
       if (delay > 0) {
         _consecutiveLiveLatencyFailures = 0;
-        final realList = state.realNodes;
-        final nodeTagMap = SingBoxConfigCompiler.buildUniqueTagMap(realList);
-        final chainTagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
-
-        String? matchedNodeId;
-        for (final entry in nodeTagMap.entries) {
-          if (entry.value == targetTag) {
-            matchedNodeId = entry.key;
-            break;
-          }
-        }
-        String? matchedChainId;
-        for (final entry in chainTagMap.entries) {
-          if (entry.value == targetTag) {
-            matchedChainId = entry.key;
-            break;
-          }
-        }
-
         final updatedNodes = matchedNodeId == null
             ? state.nodes
             : state.nodes.map((n) => n.id == matchedNodeId ? n.copyWith(latencyMs: delay) : n).toList();
@@ -1559,6 +1593,9 @@ class AppController extends Notifier<ProxyAppState> {
 
         state = state.copyWith(
           liveLatencyMs: delay,
+          liveLatencyTcpOnly: false,
+          liveLatencyProbing: false,
+          liveLatencyHistory: appendHistory(state.liveLatencyHistory, delay),
           autoSelectedOutboundTag: syncedAutoTag,
           nodes: updatedNodes,
           chainLatency: updatedChainLatency,
@@ -1566,20 +1603,50 @@ class AppController extends Notifier<ProxyAppState> {
         return delay;
       }
 
+      // 3. HTTP 204 全未通时，探测底层服务器 TCP 握手作为保底诊断（区分仅出口 HTTP 受限 vs 服务器断连）
+      final ProxyNode? probeNode = (matchedNodeId != null
+              ? realList.where((n) => n.id == matchedNodeId).firstOrNull
+              : null) ??
+          state.activeNode;
+      if (probeNode != null && !probeNode.server.endsWith('.example.com')) {
+        final tcpMs = await _tcpPingNode(probeNode);
+        if (!state.connected) return -1;
+        if (tcpMs > 0) {
+          _consecutiveLiveLatencyFailures = 0;
+          state = state.copyWith(
+            liveLatencyMs: tcpMs,
+            liveLatencyTcpOnly: true,
+            liveLatencyProbing: false,
+            liveLatencyHistory: appendHistory(state.liveLatencyHistory, tcpMs),
+            autoSelectedOutboundTag: syncedAutoTag,
+          );
+          return tcpMs;
+        }
+      }
+
       _consecutiveLiveLatencyFailures++;
-      if (force || _consecutiveLiveLatencyFailures >= 2) {
+      final nextHist = appendHistory(state.liveLatencyHistory, -2);
+      if (force || _consecutiveLiveLatencyFailures >= 2 || state.liveLatencyMs <= 0) {
         state = state.copyWith(
           liveLatencyMs: -2,
+          liveLatencyTcpOnly: false,
+          liveLatencyProbing: false,
+          liveLatencyHistory: nextHist,
           autoSelectedOutboundTag: syncedAutoTag,
         );
         return -2;
       }
-      if (syncedAutoTag != null) {
-        state = state.copyWith(autoSelectedOutboundTag: syncedAutoTag);
-      }
+      state = state.copyWith(
+        liveLatencyProbing: false,
+        liveLatencyHistory: nextHist,
+        autoSelectedOutboundTag: syncedAutoTag ?? state.autoSelectedOutboundTag,
+      );
       return state.liveLatencyMs;
     } finally {
       _refreshingLiveLatency = false;
+      if (state.liveLatencyProbing) {
+        state = state.copyWith(liveLatencyProbing: false);
+      }
     }
   }
 

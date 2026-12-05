@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/proxy_models.dart';
@@ -79,9 +80,39 @@ class ClashApiClient {
 
   static const List<String> defaultTestUrls = [
     'https://www.gstatic.com/generate_204',
+    'http://cp.cloudflare.com/generate_204',
+    'http://captive.apple.com/hotspot-detect.html',
     'https://www.youtube.com/generate_204',
-    'http://connectivitycheck.gstatic.com/generate_204',
   ];
+
+  /// 通过本机代理端口（127.0.0.1:mixedPort）直连探测真实网页首包延迟（绕开节点名转义问题并贴近真实上网体验）
+  static Future<int> probeLatencyViaLocalProxy({
+    required int proxyPort,
+    int timeoutMs = 4500,
+    List<String> urls = defaultTestUrls,
+  }) async {
+    final client = HttpClient()
+      ..connectionTimeout = Duration(milliseconds: timeoutMs)
+      ..findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort';
+    try {
+      for (final rawUrl in urls) {
+        try {
+          final sw = Stopwatch()..start();
+          final req = await client.getUrl(Uri.parse(rawUrl)).timeout(Duration(milliseconds: timeoutMs));
+          req.followRedirects = false;
+          final res = await req.close().timeout(Duration(milliseconds: timeoutMs));
+          await res.drain<void>().timeout(Duration(milliseconds: timeoutMs));
+          sw.stop();
+          if (res.statusCode >= 200 && res.statusCode < 400) {
+            return sw.elapsedMilliseconds.clamp(1, 99999);
+          }
+        } catch (_) {}
+      }
+      return -1;
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   /// 单节点真连接 URL-Test 延迟测速 (返回毫秒数，超时失败返回 -1)
   Future<int> testNodeUrlDelay(

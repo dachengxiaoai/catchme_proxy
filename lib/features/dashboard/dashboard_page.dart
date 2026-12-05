@@ -160,6 +160,8 @@ class DashboardPage extends ConsumerWidget {
                         SignalLatencyBadge(
                           latencyMs: appState.connected ? appState.liveLatencyMs : activeNode.latencyMs,
                           measuring: appState.connected && appState.liveLatencyMs == -1,
+                          tcpOnly: appState.connected && appState.liveLatencyTcpOnly,
+                          timeoutLabel: '未响应',
                           palette: palette,
                         ),
                       ],
@@ -296,69 +298,61 @@ class DashboardPage extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _MetricMiniTile(
-                          palette: palette,
-                          dotColor: palette.accentPrimary,
-                          title: '实时下行',
-                          value: _formatSpeed(appState.connected ? appState.downSpeedKB : 0),
-                          valueColor: palette.accentPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _MetricMiniTile(
-                          palette: palette,
-                          dotColor: palette.success,
-                          title: '实时上行',
-                          value: _formatSpeed(appState.connected ? appState.upSpeedKB : 0),
-                          valueColor: palette.success,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () async {
-                            if (!appState.connected) return;
-                            onShowToast('正在测速当前线路实时延迟...');
-                            final delay = await ctrl.refreshLiveLatency(force: true);
-                            onShowToast(
-                              delay > 0 ? '实时延迟：$delay ms' : '当前线路测速超时，建议切换其他线路或开启自动择优',
-                            );
-                          },
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
                           child: _MetricMiniTile(
                             palette: palette,
-                            dotColor: !appState.connected
-                                ? palette.textMuted
-                                : (appState.liveLatencyMs > 0
-                                    ? (appState.liveLatencyMs < 150 ? palette.success : palette.warning)
-                                    : (appState.liveLatencyMs == -1 ? palette.accentPrimary : palette.danger)),
-                            title: '实时延迟',
-                            value: !appState.connected
-                                ? '--'
-                                : (appState.liveLatencyMs > 0
-                                    ? '${appState.liveLatencyMs} ms'
-                                    : (appState.liveLatencyMs == -1 ? '测速中' : '超时 · 点击重试')),
-                            valueColor: !appState.connected
-                                ? palette.textMuted
-                                : (appState.liveLatencyMs > 0
-                                    ? (appState.liveLatencyMs < 150 ? palette.success : palette.warning)
-                                    : (appState.liveLatencyMs == -1 ? palette.accentPrimary : palette.danger)),
+                            dotColor: palette.accentPrimary,
+                            title: '实时下行',
+                            value: _formatSpeed(appState.connected ? appState.downSpeedKB : 0),
+                            valueColor: palette.accentPrimary,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _MetricMiniTile(
-                          palette: palette,
-                          title: '本次消耗',
-                          value: '${appState.sessionTotalGB.toStringAsFixed(2)} GB',
-                          valueColor: palette.textPrimary,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _MetricMiniTile(
+                            palette: palette,
+                            dotColor: palette.success,
+                            title: '实时上行',
+                            value: _formatSpeed(appState.connected ? appState.upSpeedKB : 0),
+                            valueColor: palette.success,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _LiveLatencyMetricTile(
+                            palette: palette,
+                            connected: appState.connected,
+                            latencyMs: appState.liveLatencyMs,
+                            probing: appState.liveLatencyProbing,
+                            tcpOnly: appState.liveLatencyTcpOnly,
+                            history: appState.liveLatencyHistory,
+                            onTap: () async {
+                              if (!appState.connected) return;
+                              final delay = await ctrl.refreshLiveLatency(force: true);
+                              if (delay > 0) {
+                                final isTcp = ref.read(appControllerProvider).liveLatencyTcpOnly;
+                                onShowToast(isTcp ? '服务器 TCP 握手正常 ($delay ms)，出口网页暂未响应' : '实时延迟：$delay ms');
+                              } else {
+                                onShowToast('当前线路暂未响应，建议检查节点或切换其他线路');
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _MetricMiniTile(
+                            palette: palette,
+                            title: '本次消耗',
+                            value: '${appState.sessionTotalGB.toStringAsFixed(2)} GB',
+                            valueColor: palette.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 14),
                   BezierTrafficChart(
@@ -579,6 +573,202 @@ class _MetricMiniTile extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 方案一旗舰实时延迟磁贴：极简数值/TCP保底状态 + 8段延迟波动柱 + 旋转刷新图标
+class _LiveLatencyMetricTile extends StatefulWidget {
+  final SkinPalette palette;
+  final bool connected;
+  final int latencyMs;
+  final bool probing;
+  final bool tcpOnly;
+  final List<int> history;
+  final VoidCallback onTap;
+
+  const _LiveLatencyMetricTile({
+    required this.palette,
+    required this.connected,
+    required this.latencyMs,
+    required this.probing,
+    required this.tcpOnly,
+    required this.history,
+    required this.onTap,
+  });
+
+  @override
+  State<_LiveLatencyMetricTile> createState() => _LiveLatencyMetricTileState();
+}
+
+class _LiveLatencyMetricTileState extends State<_LiveLatencyMetricTile>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spinCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _spinCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    if (widget.probing) _spinCtrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveLatencyMetricTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.probing && !_spinCtrl.isAnimating) {
+      _spinCtrl.repeat();
+    } else if (!widget.probing && _spinCtrl.isAnimating) {
+      _spinCtrl.stop();
+      _spinCtrl.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _spinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final bool isMeasuring = widget.connected && widget.latencyMs == -1;
+    final bool isFailed = widget.connected && widget.latencyMs <= -2;
+
+    final Color statusColor;
+    final String valueText;
+    if (!widget.connected) {
+      statusColor = p.textMuted;
+      valueText = '--';
+    } else if (widget.latencyMs > 0 && widget.tcpOnly) {
+      statusColor = p.warning;
+      valueText = 'TCP ${widget.latencyMs}ms';
+    } else if (widget.latencyMs > 0) {
+      statusColor = widget.latencyMs < 120
+          ? p.success
+          : (widget.latencyMs < 240 ? p.warning : p.danger);
+      valueText = '${widget.latencyMs} ms';
+    } else if (isMeasuring) {
+      statusColor = p.accentPrimary;
+      valueText = '测速中';
+    } else {
+      statusColor = p.danger;
+      valueText = '未响应';
+    }
+
+    final String tooltipMsg = !widget.connected
+        ? '未连接代理'
+        : (widget.tcpOnly
+            ? '代理出口网页未响应，当前显示服务器 TCP 握手延迟（点击重新测速）'
+            : (isFailed ? '当前线路未响应（点击右侧刷新按钮立即重测）' : '实时延迟波动（点击立即重新测速）'));
+
+    final List<int> bars = List<int>.filled(8, 0);
+    final int offset = 8 - widget.history.length.clamp(0, 8);
+    for (int i = 0; i < widget.history.length && i < 8; i++) {
+      bars[offset + i] = widget.history[i];
+    }
+
+    return Tooltip(
+      message: tooltipMsg,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: widget.connected ? widget.onTap : null,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            color: p.bgPrimary,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isFailed ? p.danger.withValues(alpha: 0.45) : p.borderSubtle,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: statusColor),
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      '实时延迟',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: p.textMuted),
+                    ),
+                  ),
+                  if (widget.connected)
+                    RotationTransition(
+                      turns: _spinCtrl,
+                      child: Icon(
+                        Icons.refresh_rounded,
+                        size: 14,
+                        color: (widget.probing || isFailed) ? statusColor : p.textMuted,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                valueText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  fontFamily: 'monospace',
+                  color: statusColor,
+                ),
+              ),
+              const SizedBox(height: 5),
+              SizedBox(
+                height: 10,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: List.generate(8, (idx) {
+                    final sample = bars[idx];
+                    final double frac;
+                    final Color barColor;
+                    if (!widget.connected || sample == 0) {
+                      frac = 0.25;
+                      barColor = p.borderSubtle;
+                    } else if (sample < 0) {
+                      frac = 1.0;
+                      barColor = p.danger.withValues(alpha: 0.75);
+                    } else {
+                      frac = (sample / 320.0).clamp(0.28, 1.0);
+                      barColor = sample < 120
+                          ? p.success
+                          : (sample < 240 ? p.warning : p.danger);
+                    }
+                    return Expanded(
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Container(
+                          height: 10.0 * frac,
+                          margin: EdgeInsets.only(right: idx == 7 ? 0 : 2.5),
+                          decoration: BoxDecoration(
+                            color: barColor,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

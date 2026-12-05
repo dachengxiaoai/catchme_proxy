@@ -506,6 +506,25 @@ proxies:
         await server.close(force: true);
       }
     });
+
+    test('probeLatencyViaLocalProxy 应能通过本地 HTTP 代理探测 204 并返回有效耗时', () async {
+      final mockProxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      mockProxy.listen((req) async {
+        req.response.statusCode = 204;
+        await req.response.close();
+      });
+
+      try {
+        final delay = await ClashApiClient.probeLatencyViaLocalProxy(
+          proxyPort: mockProxy.port,
+          urls: const ['http://cp.cloudflare.com/generate_204'],
+          timeoutMs: 3000,
+        );
+        expect(delay, greaterThan(0));
+      } finally {
+        await mockProxy.close(force: true);
+      }
+    });
   });
 
   group('AppController 状态记忆恢复测试', () {

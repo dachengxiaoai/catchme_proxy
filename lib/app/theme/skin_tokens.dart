@@ -252,12 +252,16 @@ class SignalLatencyBadge extends StatelessWidget {
   final int latencyMs;
   final SkinPalette palette;
   final bool measuring;
+  final bool tcpOnly;
+  final String timeoutLabel;
 
   const SignalLatencyBadge({
     super.key,
     required this.latencyMs,
     required this.palette,
     this.measuring = false,
+    this.tcpOnly = false,
+    this.timeoutLabel = 'Timeout',
   });
 
   @override
@@ -288,7 +292,7 @@ class SignalLatencyBadge extends StatelessWidget {
 
     if (latencyMs <= -2) {
       return Text(
-        'Timeout',
+        timeoutLabel,
         style: TextStyle(
           color: palette.danger,
           fontSize: 12,
@@ -298,19 +302,23 @@ class SignalLatencyBadge extends StatelessWidget {
       );
     }
 
-    final Color statusColor = latencyMs < 80
-        ? palette.success
-        : (latencyMs < 180 ? palette.warning : palette.danger);
-    final int activeBars = latencyMs < 80
-        ? 4
-        : (latencyMs < 150 ? 3 : (latencyMs < 250 ? 2 : 1));
+    final Color statusColor = tcpOnly
+        ? palette.warning
+        : (latencyMs < 80
+            ? palette.success
+            : (latencyMs < 180 ? palette.warning : palette.danger));
+    final int activeBars = tcpOnly
+        ? 2
+        : (latencyMs < 80
+            ? 4
+            : (latencyMs < 150 ? 3 : (latencyMs < 250 ? 2 : 1)));
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Text(
-          '$latencyMs ms',
+          tcpOnly ? 'TCP ${latencyMs}ms' : '$latencyMs ms',
           style: TextStyle(
             color: statusColor,
             fontSize: 12,
