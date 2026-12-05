@@ -340,6 +340,7 @@ class SingBoxConfigCompiler {
     final List<Map<String, dynamic>> rules = [
       {'action': 'sniff'},
       {'protocol': 'dns', 'action': 'hijack-dns'},
+      {'port': 53, 'action': 'hijack-dns'},
       // 使用显式内网网段替代 ip_is_private，避免 Fake-IP (198.18.0.0/15, fc00::/18) 被误判为私网走 DIRECT
       {
         'ip_cidr': [

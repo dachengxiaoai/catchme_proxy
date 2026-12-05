@@ -25,6 +25,7 @@ class CoreEngineBridge {
 
   Process? _desktopProcess;
   bool _systemProxyApplied = false;
+  bool _macOsTunDnsApplied = false;
 
   bool get isMobile => Platform.isAndroid || Platform.isIOS;
 
@@ -151,6 +152,9 @@ class CoreEngineBridge {
     if (_systemProxyApplied) {
       await _clearDesktopSystemProxy();
       _systemProxyApplied = false;
+    }
+    if (_macOsTunDnsApplied) {
+      await _clearMacOsTunDns();
     }
 
     final proc = _desktopProcess;
@@ -425,6 +429,7 @@ class CoreEngineBridge {
       if (exitedEarly) {
         _desktopProcess = null;
         await _clearDesktopSystemProxy();
+        await _clearMacOsTunDns();
         final logLine = stripAnsiCodes(recentLogs.toString()).trim();
         final lowerLog = logLine.toLowerCase();
         String hint;
@@ -448,8 +453,11 @@ class CoreEngineBridge {
       }
 
       if (inboundMode == InboundMode.systemProxy) {
+        await _clearMacOsTunDns();
         await _applyDesktopSystemProxy(mixedPort);
         _systemProxyApplied = true;
+      } else if (inboundMode == InboundMode.tun && Platform.isMacOS) {
+        await _applyMacOsTunDns();
       }
 
       return EngineStartResult(
@@ -461,6 +469,7 @@ class CoreEngineBridge {
       );
     } catch (e) {
       await _clearDesktopSystemProxy();
+      await _clearMacOsTunDns();
       return EngineStartResult(
         success: false,
         runningRealCore: false,
@@ -534,5 +543,23 @@ class CoreEngineBridge {
       await Process.run('networksetup', ['-setsecurewebproxystate', 'Wi-Fi', 'off']);
       await Process.run('networksetup', ['-setsocksfirewallproxystate', 'Wi-Fi', 'off']);
     }
+  }
+
+  /// macOS TUN 模式下将 Wi-Fi DNS 指向 TUN 内网网段 172.19.0.2，确保系统 DNS 强制进入 utunX 命中 hijack-dns / Fake-IP
+  Future<void> _applyMacOsTunDns() async {
+    if (!Platform.isMacOS) return;
+    try {
+      await Process.run('networksetup', ['-setdnsservers', 'Wi-Fi', '172.19.0.2']);
+      _macOsTunDnsApplied = true;
+    } catch (_) {}
+  }
+
+  /// 退出 macOS TUN 模式后还原 Wi-Fi 默认 DHCP DNS
+  Future<void> _clearMacOsTunDns() async {
+    if (!Platform.isMacOS || !_macOsTunDnsApplied) return;
+    try {
+      await Process.run('networksetup', ['-setdnsservers', 'Wi-Fi', 'Empty']);
+    } catch (_) {}
+    _macOsTunDnsApplied = false;
   }
 }
