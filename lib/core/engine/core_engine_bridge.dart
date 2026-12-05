@@ -329,8 +329,9 @@ class CoreEngineBridge {
         if (inboundMode == InboundMode.tun &&
             (lowerLog.contains('access is denied') ||
                 lowerLog.contains('elevated') ||
-                lowerLog.contains('privilege'))) {
-          hint = '开启 TUN 虚拟网卡需要管理员权限：请切换为「系统代理模式」，或右键以管理员身份运行本程序';
+                lowerLog.contains('privilege') ||
+                lowerLog.contains('operation not permitted'))) {
+          hint = '开启 TUN 虚拟网卡需要管理员/Root 权限：请切换为「系统代理模式」，或使用管理员权限运行本程序';
         } else if (lowerLog.contains('address already in use') ||
             lowerLog.contains('only one usage of each socket address')) {
           hint = '本地代理端口 127.0.0.1:$mixedPort 被占用，请点击重连（将自动清理残留并切换空闲端口）';

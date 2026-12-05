@@ -606,6 +606,7 @@ class AppController extends Notifier<ProxyAppState> {
       clashApiPort: _clashApi.port,
       isMobilePlatform: isMobile,
       isAndroidPlatform: Platform.isAndroid,
+      isMacOsPlatform: Platform.isMacOS,
       iosLowMemoryMode: Platform.isIOS,
       perAppProxyMode: state.perAppProxyMode,
       customRules: state.customRules,

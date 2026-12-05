@@ -479,6 +479,34 @@ proxies:
       expect(globalQuicIdx, greaterThanOrEqualTo(0));
       expect(globalQuicIdx, lessThan(globalProxyIdx));
     });
+
+    test('macOS 平台开启 TUN 时应省略 interface_name 由内核自动分配 utunX', () {
+      const node = ProxyNode(
+        id: 'mac_tun',
+        name: '香港节点',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'hk.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'mac_tun',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          isMacOsPlatform: true,
+        ),
+      );
+
+      final inbounds = (cfg['inbounds'] as List).cast<Map<String, dynamic>>();
+      final tun = inbounds.firstWhere((i) => i['type'] == 'tun');
+      expect(tun.containsKey('interface_name'), isFalse);
+      expect(tun['mtu'], 1500);
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {

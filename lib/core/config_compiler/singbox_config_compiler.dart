@@ -14,6 +14,7 @@ class CompilerOptions {
   final String clashApiSecret;
   final bool isMobilePlatform;
   final bool isAndroidPlatform;
+  final bool isMacOsPlatform;
   final bool iosLowMemoryMode;
   final PerAppProxyMode perAppProxyMode;
   final List<String> bypassedWindowsProcesses;
@@ -33,6 +34,7 @@ class CompilerOptions {
     this.clashApiSecret = 'catchme-local-secret',
     this.isMobilePlatform = false,
     this.isAndroidPlatform = false,
+    this.isMacOsPlatform = false,
     this.iosLowMemoryMode = false,
     this.perAppProxyMode = PerAppProxyMode.bypassCn,
     this.bypassedWindowsProcesses = const [
@@ -312,7 +314,8 @@ class SingBoxConfigCompiler {
       list.insert(0, {
         'type': 'tun',
         'tag': 'tun-in',
-        'interface_name': options.isMobilePlatform ? 'tun0' : 'CatchMeTun',
+        // macOS/Darwin 必须由内核自动分配 utunX，不可传自定义 CatchMeTun 名称
+        if (!options.isMacOsPlatform) 'interface_name': options.isMobilePlatform ? 'tun0' : 'CatchMeTun',
         'address': [
           '172.19.0.1/30',
           if (!options.iosLowMemoryMode) 'fdfe:dcba:9876::1/126',
