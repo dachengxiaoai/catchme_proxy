@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:catchme_proxy/core/updater/app_updater.dart';
 
@@ -95,6 +98,64 @@ void main() {
       expect(AppUpdater.mapAndroidAbiToPlatformKey('armeabi-v7a'), 'android_arm32');
       expect(AppUpdater.mapAndroidAbiToPlatformKey('x86_64'), 'android_x86_64');
       expect(AppUpdater.mapAndroidAbiToPlatformKey(null), 'android_arm64');
+    });
+
+    test('downloadUpdatePackage 应支持多线程分片并发下载并精确通过 SHA-256 校验', () async {
+      final payload = Uint8List.fromList(List<int>.generate(128 * 1024, (i) => (i * 31 + 7) & 0xFF));
+      final expectedHash = sha256.convert(payload).toString();
+      var rangeRequestCount = 0;
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+        if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+          rangeRequestCount++;
+          final parts = rangeHeader.substring(6).split('-');
+          final start = int.parse(parts[0]);
+          final end = parts[1].isNotEmpty ? int.parse(parts[1]) : payload.length - 1;
+          final slice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.headers.contentLength = slice.length;
+          req.response.add(slice);
+        } else {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentLength = payload.length;
+          req.response.add(payload);
+        }
+        await req.response.close();
+      });
+
+      File? downloaded;
+      try {
+        downloaded = await AppUpdater.downloadUpdatePackage(
+          asset: PlatformAsset(
+            url: 'http://127.0.0.1:${server.port}/test_parallel_pkg.bin',
+            fileName: 'test_parallel_pkg.bin',
+            sha256: expectedHash,
+            size: payload.length,
+          ),
+          concurrency: 4,
+          minParallelBytes: 64 * 1024,
+        );
+
+        expect(await downloaded.exists(), isTrue);
+        expect(await downloaded.readAsBytes(), payload);
+        // 1 次 probe + 4 个并发分片 = 5 次 Range 请求
+        expect(rangeRequestCount, greaterThanOrEqualTo(5));
+        for (var i = 0; i < 4; i++) {
+          expect(await File('${downloaded.path}.part.$i').exists(), isFalse);
+        }
+      } finally {
+        if (downloaded != null && await downloaded.exists()) {
+          await downloaded.delete();
+        }
+        await server.close(force: true);
+      }
     });
   });
 }

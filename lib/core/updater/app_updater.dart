@@ -371,14 +371,58 @@ class AppUpdater {
     return dir;
   }
 
+  /// 多线程分片探测：解析重定向后的最终直链、总字节数以及服务端是否支持 Range 断点续传
+  static Future<({Uri resolvedUri, int totalBytes, bool supportsRange})> _probeDownloadTarget(
+    Uri uri, {
+    required int fallbackSize,
+  }) async {
+    final probeClient = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final req = await probeClient.getUrl(uri).timeout(const Duration(seconds: 15));
+      req.headers.set(HttpHeaders.userAgentHeader, 'CatchMeProxy/${AppVersionInfo.currentVersion}');
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
+      req.followRedirects = true;
+      req.maxRedirects = 8;
+
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      await res.drain<void>().timeout(const Duration(seconds: 5));
+
+      var resolved = uri;
+      for (final r in res.redirects) {
+        resolved = resolved.resolveUri(r.location);
+      }
+
+      int totalBytes = fallbackSize;
+      final contentRange = res.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+      final slashIdx = contentRange.lastIndexOf('/');
+      if (slashIdx != -1) {
+        final parsedTotal = int.tryParse(contentRange.substring(slashIdx + 1).trim());
+        if (parsedTotal != null && parsedTotal > 0) {
+          totalBytes = parsedTotal;
+        }
+      } else if (res.contentLength > 0 && res.statusCode == 200) {
+        totalBytes = res.contentLength;
+      }
+
+      final acceptRanges = (res.headers.value(HttpHeaders.acceptRangesHeader) ?? '').toLowerCase();
+      final supportsRange = res.statusCode == 206 || acceptRanges.contains('bytes');
+      return (resolvedUri: resolved, totalBytes: totalBytes, supportsRange: supportsRange);
+    } catch (_) {
+      return (resolvedUri: uri, totalBytes: fallbackSize, supportsRange: false);
+    } finally {
+      probeClient.close(force: true);
+    }
+  }
+
+  /// 支持 6 线程并行 Range 分片下载、单分片自动重试与流式 SHA-256 校验（不支持 Range 时无缝回退单线程）
   static Future<File> downloadUpdatePackage({
     required PlatformAsset asset,
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
     http.Client? client,
+    int concurrency = 6,
+    int minParallelBytes = 2 * 1024 * 1024,
   }) async {
-    final ownClient = client == null;
-    final httpClient = client ?? http.Client();
     final downloadDir = await _resolveDownloadDirectory();
     final finalFile = File(p.join(downloadDir.path, asset.fileName));
     final partFile = File('${finalFile.path}.part');
@@ -387,9 +431,206 @@ class AppUpdater {
       await partFile.delete();
     }
 
+    final initialUri = Uri.parse(asset.url);
+    final probe = (client == null && concurrency > 1)
+        ? await _probeDownloadTarget(initialUri, fallbackSize: asset.size)
+        : (resolvedUri: initialUri, totalBytes: asset.size, supportsRange: false);
+
+    if (cancelToken?.cancelled == true) {
+      throw StateError('已取消下载');
+    }
+
+    if (client == null &&
+        probe.supportsRange &&
+        probe.totalBytes >= minParallelBytes &&
+        concurrency > 1) {
+      return _downloadParallelChunks(
+        resolvedUri: probe.resolvedUri,
+        totalBytes: probe.totalBytes,
+        expectedSha256: asset.sha256,
+        partFile: partFile,
+        finalFile: finalFile,
+        concurrency: concurrency,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    }
+
+    return _downloadSingleStream(
+      asset: asset,
+      targetUri: probe.resolvedUri,
+      partFile: partFile,
+      finalFile: finalFile,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+      client: client,
+    );
+  }
+
+  static Future<File> _downloadParallelChunks({
+    required Uri resolvedUri,
+    required int totalBytes,
+    required String expectedSha256,
+    required File partFile,
+    required File finalFile,
+    required int concurrency,
+    void Function(int received, int total)? onProgress,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    final workerCount = totalBytes < concurrency ? 1 : concurrency;
+    final chunkSize = (totalBytes + workerCount - 1) ~/ workerCount;
+    final chunkFiles = <File>[];
+    final ranges = <({int index, int start, int end})>[];
+
+    for (var i = 0; i < workerCount; i++) {
+      final start = i * chunkSize;
+      if (start >= totalBytes) break;
+      final end = ((i + 1) * chunkSize - 1).clamp(start, totalBytes - 1);
+      chunkFiles.add(File('${finalFile.path}.part.$i'));
+      ranges.add((index: i, start: start, end: end));
+    }
+
+    final chunkReceived = List<int>.filled(ranges.length, 0);
+    var lastEmitMs = 0;
+
+    void emitProgress({bool force = false}) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final sum = chunkReceived.fold<int>(0, (a, b) => a + b);
+      if (force || nowMs - lastEmitMs >= 80 || sum >= totalBytes) {
+        lastEmitMs = nowMs;
+        onProgress?.call(sum, totalBytes);
+      }
+    }
+
+    Future<void> runChunkWorker(({int index, int start, int end}) range) async {
+      final chunkFile = chunkFiles[range.index];
+      final expectedLen = range.end - range.start + 1;
+
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (cancelToken?.cancelled == true) {
+          throw StateError('已取消下载');
+        }
+        chunkReceived[range.index] = 0;
+        if (await chunkFile.exists()) {
+          await chunkFile.delete();
+        }
+
+        final chunkClient = http.Client();
+        IOSink? chunkSink;
+        try {
+          final req = http.Request('GET', resolvedUri)
+            ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}'
+            ..headers['Range'] = 'bytes=${range.start}-${range.end}';
+          final streamed = await chunkClient.send(req).timeout(const Duration(seconds: 25));
+          if (streamed.statusCode != 206 && streamed.statusCode != 200) {
+            throw HttpException('分片下载失败: HTTP ${streamed.statusCode}');
+          }
+
+          chunkSink = chunkFile.openWrite();
+          await for (final data in streamed.stream) {
+            if (cancelToken?.cancelled == true) {
+              throw StateError('已取消下载');
+            }
+            chunkSink.add(data);
+            chunkReceived[range.index] += data.length;
+            emitProgress();
+          }
+
+          await chunkSink.flush();
+          await chunkSink.close();
+          chunkSink = null;
+
+          if (chunkReceived[range.index] != expectedLen) {
+            throw StateError(
+              '分片 #${range.index} 长度校验异常 (${chunkReceived[range.index]} / $expectedLen)',
+            );
+          }
+          return;
+        } catch (e) {
+          try {
+            await chunkSink?.close();
+          } catch (_) {}
+          if (cancelToken?.cancelled == true || attempt == 2) {
+            rethrow;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 350 * (attempt + 1)));
+        } finally {
+          chunkClient.close();
+        }
+      }
+    }
+
+    IOSink? mergeSink;
+    try {
+      await Future.wait(ranges.map(runChunkWorker));
+      emitProgress(force: true);
+
+      mergeSink = partFile.openWrite();
+      final digestOutput = _DigestAccumulator();
+      final hashSink = sha256.startChunkedConversion(digestOutput);
+
+      for (final chunkFile in chunkFiles) {
+        if (cancelToken?.cancelled == true) {
+          throw StateError('已取消下载');
+        }
+        await for (final data in chunkFile.openRead()) {
+          mergeSink.add(data);
+          hashSink.add(data);
+        }
+        if (await chunkFile.exists()) {
+          await chunkFile.delete();
+        }
+      }
+
+      hashSink.close();
+      await mergeSink.flush();
+      await mergeSink.close();
+      mergeSink = null;
+
+      final actualSha256 = digestOutput.value?.toString().toLowerCase() ?? '';
+      if (expectedSha256.isNotEmpty && actualSha256 != expectedSha256.toLowerCase()) {
+        if (await partFile.exists()) await partFile.delete();
+        throw StateError('安装包 SHA-256 校验未通过，文件可能损坏或被篡改');
+      }
+
+      if (await finalFile.exists()) {
+        await finalFile.delete();
+      }
+      return await partFile.rename(finalFile.path);
+    } catch (_) {
+      try {
+        await mergeSink?.close();
+      } catch (_) {}
+      for (final chunkFile in chunkFiles) {
+        if (await chunkFile.exists()) {
+          try {
+            await chunkFile.delete();
+          } catch (_) {}
+        }
+      }
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  static Future<File> _downloadSingleStream({
+    required PlatformAsset asset,
+    required Uri targetUri,
+    required File partFile,
+    required File finalFile,
+    void Function(int received, int total)? onProgress,
+    UpdateCancelToken? cancelToken,
+    http.Client? client,
+  }) async {
+    final ownClient = client == null;
+    final httpClient = client ?? http.Client();
     IOSink? fileSink;
     try {
-      final req = http.Request('GET', Uri.parse(asset.url))
+      final req = http.Request('GET', targetUri)
         ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}';
       final streamed = await httpClient.send(req).timeout(const Duration(seconds: 25));
       if (streamed.statusCode < 200 || streamed.statusCode >= 300) {

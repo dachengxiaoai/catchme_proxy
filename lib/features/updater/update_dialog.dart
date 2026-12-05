@@ -72,13 +72,14 @@ class _UpdateDialogState extends ConsumerState<UpdateDialog> {
     }
 
     final token = UpdateCancelToken();
+    final downloadStartMs = DateTime.now().millisecondsSinceEpoch;
     setState(() {
       _cancelToken = token;
       _downloading = true;
       _receivedBytes = 0;
       _totalBytes = asset.size;
       _errorText = null;
-      _statusText = '正在连接更新服务器...';
+      _statusText = '正在建立多线程连接...';
     });
 
     try {
@@ -87,11 +88,18 @@ class _UpdateDialogState extends ConsumerState<UpdateDialog> {
         cancelToken: token,
         onProgress: (received, total) {
           if (!mounted) return;
+          final elapsedSec = ((DateTime.now().millisecondsSinceEpoch - downloadStartMs) / 1000.0)
+              .clamp(0.1, 86400.0);
+          final bytesPerSec = received / elapsedSec;
+          final speedText = bytesPerSec >= 1024 * 1024
+              ? '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s'
+              : '${(bytesPerSec / 1024).toStringAsFixed(0)} KB/s';
           setState(() {
             _receivedBytes = received;
             _totalBytes = total > 0 ? total : asset.size;
-            _statusText = '正在下载安装包... ${AppUpdater.formatBytes(received)}'
-                '${_totalBytes > 0 ? ' / ${AppUpdater.formatBytes(_totalBytes)}' : ''}';
+            _statusText = '多线程下载中... ${AppUpdater.formatBytes(received)}'
+                '${_totalBytes > 0 ? ' / ${AppUpdater.formatBytes(_totalBytes)}' : ''}'
+                ' · $speedText';
           });
         },
       );
