@@ -38,7 +38,7 @@ jobs:
           if ($ver.StartsWith("v") -or $ver.StartsWith("V")) {
             $ver = $ver.Substring(1)
           } else {
-            $ver = "1.0.6"
+            $ver = "1.1.1"
           }
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: flutter build windows --release --dart-define=APP_VERSION=$env:APP_VERSION
@@ -74,7 +74,7 @@ jobs:
           if [[ "$VER" == v* || "$VER" == V* ]]; then
             VER="${VER:1}"
           else
-            VER="1.0.6"
+            VER="1.1.1"
           fi
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
       - run: flutter build macos --release --dart-define=APP_VERSION=$APP_VERSION
@@ -125,7 +125,7 @@ jobs:
           if [[ "$VER" == v* || "$VER" == V* ]]; then
             VER="${VER:1}"
           else
-            VER="1.0.6"
+            VER="1.1.1"
           fi
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
       - name: Configure Optional Android Release Keystore

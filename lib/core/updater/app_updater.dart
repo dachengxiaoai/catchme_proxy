@@ -11,7 +11,7 @@ import '../storage/app_file_helper.dart';
 class AppVersionInfo {
   static const String currentVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.0.6',
+    defaultValue: '1.1.1',
   );
 
   static const String defaultReleaseRepo = String.fromEnvironment(
