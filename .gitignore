@@ -11,6 +11,7 @@ cores/cache.db
 cores/rules/*.srs
 assets/rules/*.srs
 android/app/libs/*.aar
+android/app/libs/*.jar
 android/app/src/main/jniLibs/**/*.so
 .idea/
 *.iml

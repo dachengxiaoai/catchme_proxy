@@ -100,24 +100,30 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - name: Bundle Android Cores (hev-socks5-tunnel.aar, libsingbox.so & Offline SRS Rules)
+      - name: Bundle Android Cores (hev-socks5-tunnel, libsingbox.so & Offline SRS Rules)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p android/app/libs android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a android/app/src/main/jniLibs/x86_64 assets/rules
 
-          echo "=== 1. Fetching hev-socks5-tunnel.aar ==="
+          echo "=== 1. Extracting classes.jar & .so from hev-socks5-tunnel.aar (avoids minSdk 29 AAR manifest conflict) ==="
           AAR_URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest" | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if a['name'].endswith('.aar')))")
           echo "Downloading AAR: $AAR_URL"
-          curl -fsSL -o android/app/libs/hev-socks5-tunnel.aar "$AAR_URL"
-          unzip -l android/app/libs/hev-socks5-tunnel.aar | head -n 30
+          curl -fsSL -o /tmp/hev.aar "$AAR_URL"
+          rm -rf /tmp/hev_extract && mkdir -p /tmp/hev_extract
+          unzip -q /tmp/hev.aar -d /tmp/hev_extract
+          cp /tmp/hev_extract/classes.jar android/app/libs/hev-socks5-tunnel.jar
+          cp /tmp/hev_extract/jni/arm64-v8a/libhev-socks5-tunnel.so android/app/src/main/jniLibs/arm64-v8a/
+          cp /tmp/hev_extract/jni/armeabi-v7a/libhev-socks5-tunnel.so android/app/src/main/jniLibs/armeabi-v7a/
+          cp /tmp/hev_extract/jni/x86_64/libhev-socks5-tunnel.so android/app/src/main/jniLibs/x86_64/
+          rm -rf /tmp/hev.aar /tmp/hev_extract
 
-          echo "=== 2. Fetching official sing-box 1.12.22 cores for Android ABIs ==="
+          echo "=== 2. Fetching official sing-box 1.12.22 Android binaries ==="
           fetch_sb_abi() {
             local sb_arch="$1"
             local abi_dir="$2"
-            local url="https://github.com/SagerNet/sing-box/releases/download/v1.12.22/sing-box-1.12.22-linux-${sb_arch}.tar.gz"
+            local url="https://github.com/SagerNet/sing-box/releases/download/v1.12.22/sing-box-1.12.22-android-${sb_arch}.tar.gz"
             curl -fsSL -o /tmp/sb.tar.gz "$url"
             mkdir -p /tmp/sb_extract
             tar -xzf /tmp/sb.tar.gz -C /tmp/sb_extract
@@ -126,14 +132,16 @@ jobs:
             rm -rf /tmp/sb.tar.gz /tmp/sb_extract
           }
           fetch_sb_abi "arm64" "arm64-v8a"
-          fetch_sb_abi "armv7" "armeabi-v7a"
+          fetch_sb_abi "arm" "armeabi-v7a"
           fetch_sb_abi "amd64" "x86_64"
-          ls -lh android/app/src/main/jniLibs/*/libsingbox.so
 
           echo "=== 3. Fetching offline SRS binary rule-sets ==="
           curl -fsSL -o assets/rules/geosite-cn.srs "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs"
           curl -fsSL -o assets/rules/geoip-cn.srs "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
           curl -fsSL -o assets/rules/geosite-category-ads-all.srs "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
+
+          echo "=== 4. Verifying bundled Android artifacts ==="
+          ls -lh android/app/libs/*.jar android/app/src/main/jniLibs/*/*.so assets/rules/*.srs
       - run: flutter build apk --release --split-per-abi
       - uses: actions/upload-artifact@v4
         with:
