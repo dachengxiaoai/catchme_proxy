@@ -6,6 +6,7 @@ import 'package:catchme_proxy/core/config_compiler/singbox_config_compiler.dart'
 import 'package:catchme_proxy/core/engine/core_engine_bridge.dart';
 import 'package:catchme_proxy/core/models/proxy_models.dart';
 import 'package:catchme_proxy/core/parser/unified_profile_parser.dart';
+import 'package:catchme_proxy/core/state/app_controller.dart';
 
 void main() {
   group('UnifiedProfileParser 全协议解析测试', () {
@@ -504,6 +505,79 @@ proxies:
       } finally {
         await server.close(force: true);
       }
+    });
+  });
+
+  group('AppController 状态记忆恢复测试', () {
+    test('resolveRestoredSelectedId 应优先恢复上次选中的节点或链式代理，并支持节点指纹匹配回退', () {
+      const n1 = ProxyNode(
+        id: 'n1',
+        name: '香港专线',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.vless,
+        protocolBadge: 'VLESS',
+        server: 'hk.test.net',
+        serverPort: 443,
+      );
+      const n2NewId = ProxyNode(
+        id: 'sub1_99',
+        name: '日本专线',
+        regionCode: 'JP',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'jp.test.net',
+        serverPort: 443,
+      );
+      const chain1 = ProxyChain(
+        id: 'chain_1',
+        name: '港转日',
+        frontNodeId: 'n1',
+        frontKey: '',
+        landingNodeId: 'sub1_99',
+        landingKey: '',
+      );
+
+      // 1. 精确匹配上次选中的普通节点
+      expect(
+        AppController.resolveRestoredSelectedId(
+          nodes: const [n1, n2NewId],
+          chains: const [chain1],
+          savedNodeId: 'sub1_99',
+        ),
+        'sub1_99',
+      );
+
+      // 2. 精确匹配上次选中的链式代理
+      expect(
+        AppController.resolveRestoredSelectedId(
+          nodes: const [n1, n2NewId],
+          chains: const [chain1],
+          savedNodeId: 'chain_1',
+        ),
+        'chain_1',
+      );
+
+      // 3. 原节点 ID 变化时按指纹兜底匹配
+      expect(
+        AppController.resolveRestoredSelectedId(
+          nodes: const [n1, n2NewId],
+          chains: const [chain1],
+          savedNodeId: 'old_sub_id',
+          savedNodeKey: ProxyChain.nodeKey(n2NewId),
+        ),
+        'sub1_99',
+      );
+
+      // 4. 均不存在时安全回退首个节点
+      expect(
+        AppController.resolveRestoredSelectedId(
+          nodes: const [n1, n2NewId],
+          chains: const [chain1],
+          savedNodeId: 'non_existent',
+          savedNodeKey: '',
+        ),
+        'n1',
+      );
     });
   });
 }

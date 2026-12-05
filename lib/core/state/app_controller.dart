@@ -338,6 +338,24 @@ class AppController extends Notifier<ProxyAppState> {
     );
   }
 
+  /// 根据上次保存的节点/链式 ID 或节点指纹，恢复重启前选中的线路（兼容订阅刷新后 ID 变化）
+  static String? resolveRestoredSelectedId({
+    required List<ProxyNode> nodes,
+    required List<ProxyChain> chains,
+    String? savedNodeId,
+    String? savedNodeKey,
+  }) {
+    if (savedNodeId != null && savedNodeId.isNotEmpty) {
+      if (chains.any((c) => c.id == savedNodeId)) return savedNodeId;
+      if (nodes.any((n) => n.id == savedNodeId)) return savedNodeId;
+    }
+    if (savedNodeKey != null && savedNodeKey.isNotEmpty) {
+      final matched = ProxyChain.resolveNode(nodes, savedNodeId ?? '', savedNodeKey);
+      if (matched != null) return matched.id;
+    }
+    return nodes.firstOrNull?.id;
+  }
+
   Future<void> _loadPersistedOrSeedState() async {
     try {
       if (Platform.isAndroid) {
@@ -349,6 +367,10 @@ class AppController extends Notifier<ProxyAppState> {
       final map = await AppFileHelper.readPersistedState();
       if (map == null) return;
       final skinStr = map['skin'] as String?;
+      final editionStr = map['edition'] as String?;
+      final routingStr = map['routing_mode'] as String?;
+      final inboundStr = map['inbound_mode'] as String?;
+      final perAppStr = map['per_app_proxy_mode'] as String?;
       final autoCheckUpdate = map['auto_check_update'] is bool ? map['auto_check_update'] as bool : true;
       final skippedUpdateVersion = (map['skipped_update_version'] ?? '').toString();
       final autoLowest =
@@ -358,22 +380,56 @@ class AppController extends Notifier<ProxyAppState> {
           .map((e) => e.toString())
           .where((e) => e.isNotEmpty)
           .toList();
+
+      final savedGroup = map['selected_group'] as String?;
+      final savedNodeId = map['selected_node_id'] as String?;
+      final savedNodeKey = map['selected_node_key'] as String?;
+      final fakeIp = map['fake_ip_enabled'] is bool ? map['fake_ip_enabled'] as bool : state.fakeIpEnabled;
+      final killSwitch =
+          map['auto_kill_switch'] is bool ? map['auto_kill_switch'] as bool : state.autoKillSwitchProtection;
+      final allowLan = map['allow_lan'] is bool ? map['allow_lan'] as bool : state.allowLan;
+      final sortByLatency = map['sort_by_latency'] is bool ? map['sort_by_latency'] as bool : state.sortByLatency;
+
+      final routingMode = routingStr != null
+          ? RoutingMode.values.where((r) => r.name == routingStr).firstOrNull
+          : null;
+      InboundMode? inboundMode = inboundStr != null
+          ? InboundMode.values.where((m) => m.name == inboundStr).firstOrNull
+          : null;
+      if (Platform.isAndroid || Platform.isIOS) {
+        inboundMode = InboundMode.tun;
+      }
+      final perAppMode = perAppStr != null
+          ? PerAppProxyMode.values.where((m) => m.name == perAppStr).firstOrNull
+          : null;
+      final edition = editionStr != null
+          ? ProductEdition.values.where((e) => e.name == editionStr).firstOrNull
+          : null;
+
+      final savedNodesRaw = map['saved_nodes'] as List<dynamic>?;
+      final savedProfilesRaw = map['saved_profiles'] as List<dynamic>?;
+      final savedChainsRaw = map['saved_chains'] as List<dynamic>?;
+      final List<ProxyChain> loadedChains = (savedChainsRaw != null && savedChainsRaw.isNotEmpty)
+          ? savedChainsRaw.map((e) => ProxyChain.fromJson(e as Map<String, dynamic>)).toList()
+          : const [];
+
       state = state.copyWith(
+        edition: edition,
+        routingMode: routingMode,
+        inboundMode: inboundMode,
+        perAppProxyMode: perAppMode,
+        fakeIpEnabled: fakeIp,
+        autoKillSwitchProtection: killSwitch,
+        allowLan: allowLan,
+        sortByLatency: sortByLatency,
         autoCheckUpdate: autoCheckUpdate,
         skippedUpdateVersion: skippedUpdateVersion,
         autoSelectLowestLatency: autoLowest,
         autoSelectAllLines: autoAll,
         autoSelectLineIds: autoLineIds,
-        selectedGroup: autoLowest ? 'auto' : 'manual',
+        selectedGroup: autoLowest ? 'auto' : (savedGroup ?? 'manual'),
+        chains: loadedChains.isNotEmpty ? loadedChains : null,
       );
-      final savedNodesRaw = map['saved_nodes'] as List<dynamic>?;
-      final savedProfilesRaw = map['saved_profiles'] as List<dynamic>?;
-      final savedChainsRaw = map['saved_chains'] as List<dynamic>?;
-      if (savedChainsRaw != null && savedChainsRaw.isNotEmpty) {
-        state = state.copyWith(
-          chains: savedChainsRaw.map((e) => ProxyChain.fromJson(e as Map<String, dynamic>)).toList(),
-        );
-      }
 
       AppSkin? skin;
       if (skinStr != null) {
@@ -440,11 +496,18 @@ class AppController extends Notifier<ProxyAppState> {
           loadedNodes = uniqueByEndpoint.values.toList();
         }
 
+        final restoredSelectedId = resolveRestoredSelectedId(
+          nodes: loadedNodes,
+          chains: loadedChains,
+          savedNodeId: savedNodeId,
+          savedNodeKey: savedNodeKey,
+        );
+
         state = state.copyWith(
           skin: skin,
           nodes: loadedNodes,
           profiles: (loadedProfiles != null && loadedProfiles.isNotEmpty) ? loadedProfiles : state.profiles,
-          selectedNodeId: loadedNodes.first.id,
+          selectedNodeId: restoredSelectedId,
         );
         await _persistState();
         unawaited(resolveNodesIpLocations());
@@ -455,8 +518,22 @@ class AppController extends Notifier<ProxyAppState> {
   }
 
   Future<void> _persistState() async {
+    final activeRegularNode = state.selectedNodeId == null
+        ? null
+        : state.nodes.where((n) => n.id == state.selectedNodeId).firstOrNull;
     await AppFileHelper.writePersistedState({
       'skin': state.skin.name,
+      'edition': state.edition.name,
+      'routing_mode': state.routingMode.name,
+      'inbound_mode': state.inboundMode.name,
+      'per_app_proxy_mode': state.perAppProxyMode.name,
+      'fake_ip_enabled': state.fakeIpEnabled,
+      'auto_kill_switch': state.autoKillSwitchProtection,
+      'allow_lan': state.allowLan,
+      'sort_by_latency': state.sortByLatency,
+      'selected_group': state.selectedGroup,
+      'selected_node_id': state.selectedNodeId,
+      'selected_node_key': activeRegularNode != null ? ProxyChain.nodeKey(activeRegularNode) : '',
       'auto_check_update': state.autoCheckUpdate,
       'skipped_update_version': state.skippedUpdateVersion,
       'auto_select_lowest_latency': state.autoSelectLowestLatency,
@@ -475,6 +552,7 @@ class AppController extends Notifier<ProxyAppState> {
 
   void setEdition(ProductEdition edition) {
     state = state.copyWith(edition: edition);
+    _persistState();
   }
 
   CompilerOptions _currentCompilerOptions() {
@@ -648,6 +726,7 @@ class AppController extends Notifier<ProxyAppState> {
 
   Future<void> setRoutingMode(RoutingMode mode) async {
     state = state.copyWith(routingMode: mode);
+    unawaited(_persistState());
     if (state.connected && state.runningRealCore) {
       await _clashApi.updateRoutingMode(mode);
     }
@@ -667,8 +746,10 @@ class AppController extends Notifier<ProxyAppState> {
         state = state.copyWith(inboundMode: prevMode);
         await toggleConnection();
       }
+      await _persistState();
       return msg;
     }
+    await _persistState();
     return '已切换为 ${mode.label}';
   }
 
@@ -680,6 +761,7 @@ class AppController extends Notifier<ProxyAppState> {
       return setAutoSelectLowestLatency(false);
     }
     state = state.copyWith(selectedGroup: group);
+    unawaited(_persistState());
     return '已切换策略视图';
   }
 
@@ -926,6 +1008,7 @@ class AppController extends Notifier<ProxyAppState> {
 
   void toggleSortByLatency() {
     state = state.copyWith(sortByLatency: !state.sortByLatency);
+    unawaited(_persistState());
   }
 
   Future<int> _tcpPingNode(ProxyNode node) async {
@@ -1390,14 +1473,17 @@ class AppController extends Notifier<ProxyAppState> {
 
   void updateFakeIp(bool enabled) {
     state = state.copyWith(fakeIpEnabled: enabled);
+    unawaited(_persistState());
   }
 
   void updateAutoKillSwitch(bool enabled) {
     state = state.copyWith(autoKillSwitchProtection: enabled);
+    unawaited(_persistState());
   }
 
   void updateAllowLan(bool enabled) {
     state = state.copyWith(allowLan: enabled);
+    unawaited(_persistState());
   }
 
   /// 开启或关闭 Windows / macOS 开机自启
@@ -1505,6 +1591,7 @@ class AppController extends Notifier<ProxyAppState> {
 
   void updatePerAppProxyMode(PerAppProxyMode mode) {
     state = state.copyWith(perAppProxyMode: mode);
+    unawaited(_persistState());
   }
 
   void updateAutoCheckUpdate(bool enabled) {
