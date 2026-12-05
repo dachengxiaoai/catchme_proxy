@@ -267,6 +267,8 @@ class AppController extends Notifier<ProxyAppState> {
   Timer? _telemetryTimer;
   StreamSubscription<({int upBytesPerSec, int downBytesPerSec})>? _wsTrafficSub;
   String _compiledAutoPoolSignature = '';
+  bool _refreshingLiveLatency = false;
+  int _consecutiveLiveLatencyFailures = 0;
 
   String _computeAutoPoolSignature() {
     if (state.autoSelectAllLines) {
@@ -504,6 +506,7 @@ class AppController extends Notifier<ProxyAppState> {
       state = state.copyWith(connecting: true);
       await _engine.stop();
       _stopTelemetryLoop();
+      _consecutiveLiveLatencyFailures = 0;
       state = state.copyWith(
         connected: false,
         connecting: false,
@@ -567,8 +570,10 @@ class AppController extends Notifier<ProxyAppState> {
       connecting: false,
       runningRealCore: res.runningRealCore,
       uptimeSeconds: 0,
+      liveLatencyMs: -1,
       statusBannerMessage: finalMessage,
     );
+    _consecutiveLiveLatencyFailures = 0;
     _startTelemetryLoop(useRealClashWs: res.runningRealCore);
     return finalMessage;
   }
@@ -594,8 +599,8 @@ class AppController extends Notifier<ProxyAppState> {
           final liveConns = await _clashApi.fetchActiveConnections();
           state = state.copyWith(connections: liveConns);
         }
-        // 首次连接后第 1 秒以及之后每 6 秒自动刷新仪表盘实时延迟及自动优选命中节点
-        if (state.uptimeSeconds == 1 || state.uptimeSeconds % 6 == 0) {
+        // 首次连接后第 1 秒以及之后每 12 秒自动刷新仪表盘实时延迟及自动优选命中节点
+        if (state.uptimeSeconds == 1 || state.uptimeSeconds % 12 == 0) {
           unawaited(refreshLiveLatency());
           if (state.autoSelectLowestLatency) {
             unawaited(refreshAutoSelectedOutbound());
@@ -764,11 +769,13 @@ class AppController extends Notifier<ProxyAppState> {
   bool mountedOrActive(String? tag) => tag != null && tag.isNotEmpty && state.connected && state.autoSelectLowestLatency;
 
   Future<void> selectNode(String nodeId) async {
+    _consecutiveLiveLatencyFailures = 0;
     state = state.copyWith(
       selectedNodeId: nodeId,
       selectedGroup: 'manual',
       autoSelectLowestLatency: false,
       clearAutoSelectedTag: true,
+      liveLatencyMs: -1,
     );
     await _persistState();
     if (state.connected && state.runningRealCore) {
@@ -779,6 +786,7 @@ class AppController extends Notifier<ProxyAppState> {
       }
       if (targetTag != null) {
         await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: targetTag);
+        unawaited(refreshLiveLatency(force: true));
       }
     }
   }
@@ -856,12 +864,13 @@ class AppController extends Notifier<ProxyAppState> {
     final chain = state.chains.where((c) => c.id == chainId).firstOrNull;
     if (chain == null) return '未找到该链式代理';
 
-    int delayMs = -1;
+    int delayMs = -2;
     if (state.connected && state.runningRealCore) {
       final tagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
       final tag = tagMap[chainId];
       if (tag != null) {
-        delayMs = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 8000);
+        final measured = await _clashApi.testNodeUrlDelayWithFallback(tag, timeoutMs: 8500);
+        delayMs = measured > 0 ? measured : -2;
       }
     } else {
       final landing = ProxyChain.resolveNode(state.nodes, chain.landingNodeId, chain.landingKey);
@@ -931,7 +940,7 @@ class AppController extends Notifier<ProxyAppState> {
       await socket.close();
       return sw.elapsedMilliseconds;
     } catch (_) {
-      return -1;
+      return -2;
     }
   }
 
@@ -951,21 +960,21 @@ class AppController extends Notifier<ProxyAppState> {
       if (state.connected && state.runningRealCore) {
         final tag = tagMap[node.id];
         if (tag != null) {
-          final delay = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 5000);
-          return node.copyWith(latencyMs: delay);
+          final delay = await _clashApi.testNodeUrlDelayWithFallback(tag, timeoutMs: 5500);
+          return node.copyWith(latencyMs: delay > 0 ? delay : -2);
         }
       }
       final tcpMs = await _tcpPingNode(node);
-      return node.copyWith(latencyMs: tcpMs);
+      return node.copyWith(latencyMs: tcpMs > 0 ? tcpMs : -2);
     }));
 
     Future<Map<String, int>>? connectedChainsFuture;
     if (state.connected && state.runningRealCore && state.chains.isNotEmpty) {
       connectedChainsFuture = Future.wait(state.chains.map((c) async {
         final tag = chainTagMap[c.id];
-        if (tag == null) return MapEntry(c.id, -1);
-        final delay = await _clashApi.testNodeUrlDelay(tag, timeoutMs: 8000);
-        return MapEntry(c.id, delay);
+        if (tag == null) return MapEntry(c.id, -2);
+        final delay = await _clashApi.testNodeUrlDelayWithFallback(tag, timeoutMs: 8500);
+        return MapEntry(c.id, delay > 0 ? delay : -2);
       })).then(Map.fromEntries);
     }
 
@@ -991,7 +1000,7 @@ class AppController extends Notifier<ProxyAppState> {
           final front = ProxyChain.resolveNode(updatedNodes, c.frontNodeId, c.frontKey);
           frontMs = front?.latencyMs ?? -1;
         }
-        updatedChainLatencies[c.id] = (frontMs > 0 && landMs > 0) ? (frontMs + landMs) : -1;
+        updatedChainLatencies[c.id] = (frontMs > 0 && landMs > 0) ? (frontMs + landMs) : -2;
       }
     }
 
@@ -1003,9 +1012,11 @@ class AppController extends Notifier<ProxyAppState> {
     _persistState();
     unawaited(resolveNodesIpLocations());
     if (state.connected && state.runningRealCore && state.autoSelectLowestLatency) {
-      await _clashApi.testNodeUrlDelay('AUTO-LOWEST', timeoutMs: 8000);
+      await _clashApi.testNodeUrlDelayWithFallback('AUTO-LOWEST', timeoutMs: 8500);
       await refreshAutoSelectedOutbound();
-      await refreshLiveLatency();
+    }
+    if (state.connected && state.runningRealCore) {
+      await refreshLiveLatency(force: true);
     }
   }
 
@@ -1402,12 +1413,87 @@ class AppController extends Notifier<ProxyAppState> {
     return '修改开机自启设置失败，请检查系统权限';
   }
 
-  /// 刷新当前激活节点/链路的实时延迟（用于仪表盘展示）
-  Future<void> refreshLiveLatency() async {
-    if (!state.connected || !state.runningRealCore) return;
-    final delay = await _clashApi.testNodeUrlDelay('PROXY');
-    if (state.connected) {
-      state = state.copyWith(liveLatencyMs: delay);
+  /// 刷新当前实际激活叶子节点/链路的实时延迟（防并发重叠、多端点回退、单次抖动容错并同步节点池）
+  Future<int> refreshLiveLatency({bool force = false}) async {
+    if (!state.connected || !state.runningRealCore) return -1;
+    if (_refreshingLiveLatency && !force) return state.liveLatencyMs;
+
+    _refreshingLiveLatency = true;
+    try {
+      final leafTag = await _clashApi.resolveActiveLeafOutboundTag('PROXY');
+      if (!state.connected || !state.runningRealCore) return -1;
+
+      final targetTag = (leafTag != null && leafTag.isNotEmpty) ? leafTag : 'PROXY';
+      final isChain = targetTag.startsWith('⛓') || state.activeChain != null;
+      final timeoutMs = isChain ? 8500 : 5500;
+
+      final delay = await _clashApi.testNodeUrlDelayWithFallback(
+        targetTag,
+        timeoutMs: timeoutMs,
+      );
+      if (!state.connected) return -1;
+
+      String? syncedAutoTag;
+      if (state.autoSelectLowestLatency &&
+          leafTag != null &&
+          leafTag.isNotEmpty &&
+          leafTag != 'PROXY' &&
+          leafTag != 'AUTO-LOWEST' &&
+          leafTag != 'AUTO-BEST') {
+        syncedAutoTag = leafTag;
+      }
+
+      if (delay > 0) {
+        _consecutiveLiveLatencyFailures = 0;
+        final realList = state.realNodes;
+        final nodeTagMap = SingBoxConfigCompiler.buildUniqueTagMap(realList);
+        final chainTagMap = SingBoxConfigCompiler.buildChainTagMap(state.chains);
+
+        String? matchedNodeId;
+        for (final entry in nodeTagMap.entries) {
+          if (entry.value == targetTag) {
+            matchedNodeId = entry.key;
+            break;
+          }
+        }
+        String? matchedChainId;
+        for (final entry in chainTagMap.entries) {
+          if (entry.value == targetTag) {
+            matchedChainId = entry.key;
+            break;
+          }
+        }
+
+        final updatedNodes = matchedNodeId == null
+            ? state.nodes
+            : state.nodes.map((n) => n.id == matchedNodeId ? n.copyWith(latencyMs: delay) : n).toList();
+        final updatedChainLatency = matchedChainId == null
+            ? state.chainLatency
+            : {...state.chainLatency, matchedChainId: delay};
+
+        state = state.copyWith(
+          liveLatencyMs: delay,
+          autoSelectedOutboundTag: syncedAutoTag,
+          nodes: updatedNodes,
+          chainLatency: updatedChainLatency,
+        );
+        return delay;
+      }
+
+      _consecutiveLiveLatencyFailures++;
+      if (force || _consecutiveLiveLatencyFailures >= 2) {
+        state = state.copyWith(
+          liveLatencyMs: -2,
+          autoSelectedOutboundTag: syncedAutoTag,
+        );
+        return -2;
+      }
+      if (syncedAutoTag != null) {
+        state = state.copyWith(autoSelectedOutboundTag: syncedAutoTag);
+      }
+      return state.liveLatencyMs;
+    } finally {
+      _refreshingLiveLatency = false;
     }
   }
 

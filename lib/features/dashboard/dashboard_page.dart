@@ -158,9 +158,8 @@ class DashboardPage extends ConsumerWidget {
                         ),
                         const SizedBox(width: 8),
                         SignalLatencyBadge(
-                          latencyMs: (appState.connected && appState.liveLatencyMs > 0)
-                              ? appState.liveLatencyMs
-                              : activeNode.latencyMs,
+                          latencyMs: appState.connected ? appState.liveLatencyMs : activeNode.latencyMs,
+                          measuring: appState.connected && appState.liveLatencyMs == -1,
                           palette: palette,
                         ),
                       ],
@@ -323,25 +322,30 @@ class DashboardPage extends ConsumerWidget {
                         child: GestureDetector(
                           onTap: () async {
                             if (!appState.connected) return;
-                            onShowToast('正在刷新实时延迟...');
-                            await ctrl.refreshLiveLatency();
+                            onShowToast('正在测速当前线路实时延迟...');
+                            final delay = await ctrl.refreshLiveLatency(force: true);
+                            onShowToast(
+                              delay > 0 ? '实时延迟：$delay ms' : '当前线路测速超时，建议切换其他线路或开启自动择优',
+                            );
                           },
                           child: _MetricMiniTile(
                             palette: palette,
                             dotColor: !appState.connected
                                 ? palette.textMuted
-                                : (appState.liveLatencyMs > 0 && appState.liveLatencyMs < 150
-                                    ? palette.success
-                                    : (appState.liveLatencyMs > 0 ? palette.warning : palette.danger)),
+                                : (appState.liveLatencyMs > 0
+                                    ? (appState.liveLatencyMs < 150 ? palette.success : palette.warning)
+                                    : (appState.liveLatencyMs == -1 ? palette.accentPrimary : palette.danger)),
                             title: '实时延迟',
                             value: !appState.connected
                                 ? '--'
-                                : (appState.liveLatencyMs > 0 ? '${appState.liveLatencyMs} ms' : '测速中'),
+                                : (appState.liveLatencyMs > 0
+                                    ? '${appState.liveLatencyMs} ms'
+                                    : (appState.liveLatencyMs == -1 ? '测速中' : '超时 · 点击重试')),
                             valueColor: !appState.connected
                                 ? palette.textMuted
-                                : (appState.liveLatencyMs > 0 && appState.liveLatencyMs < 150
-                                    ? palette.success
-                                    : (appState.liveLatencyMs > 0 ? palette.warning : palette.textPrimary)),
+                                : (appState.liveLatencyMs > 0
+                                    ? (appState.liveLatencyMs < 150 ? palette.success : palette.warning)
+                                    : (appState.liveLatencyMs == -1 ? palette.accentPrimary : palette.danger)),
                           ),
                         ),
                       ),

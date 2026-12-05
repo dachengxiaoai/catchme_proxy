@@ -77,11 +77,17 @@ class ClashApiClient {
     }
   }
 
+  static const List<String> defaultTestUrls = [
+    'https://www.gstatic.com/generate_204',
+    'https://www.youtube.com/generate_204',
+    'http://connectivitycheck.gstatic.com/generate_204',
+  ];
+
   /// 单节点真连接 URL-Test 延迟测速 (返回毫秒数，超时失败返回 -1)
   Future<int> testNodeUrlDelay(
     String outboundTag, {
-    String testUrl = 'https://www.youtube.com/generate_204',
-    int timeoutMs = 5000,
+    String testUrl = 'https://www.gstatic.com/generate_204',
+    int timeoutMs = 5500,
   }) async {
     try {
       final uri = Uri.parse(
@@ -99,6 +105,41 @@ class ClashApiClient {
     } catch (_) {
       return -1;
     }
+  }
+
+  /// 多端点回退 URL-Test：任一轻量 204 端点测通即返回毫秒数，降低单站抖动引起的误判 Timeout
+  Future<int> testNodeUrlDelayWithFallback(
+    String outboundTag, {
+    int timeoutMs = 5500,
+    List<String> urls = defaultTestUrls,
+  }) async {
+    for (final url in urls) {
+      final delay = await testNodeUrlDelay(
+        outboundTag,
+        testUrl: url,
+        timeoutMs: timeoutMs,
+      );
+      if (delay > 0) return delay;
+    }
+    return -1;
+  }
+
+  /// 逐层穿透策略组（PROXY -> AUTO-LOWEST -> 实际节点），获取当前真实激活的叶子出站 Tag
+  Future<String?> resolveActiveLeafOutboundTag(
+    String groupTag, {
+    int maxDepth = 4,
+  }) async {
+    String current = groupTag;
+    final Set<String> visited = {};
+    for (int i = 0; i < maxDepth; i++) {
+      if (!visited.add(current)) break;
+      final next = await fetchGroupCurrentOutbound(current);
+      if (next == null || next.isEmpty || next == current) {
+        return i == 0 ? null : current;
+      }
+      current = next;
+    }
+    return current;
   }
 
   /// 查询策略组当前选中的出站节点 Tag (如 AUTO-LOWEST 选出的最低延迟线路)

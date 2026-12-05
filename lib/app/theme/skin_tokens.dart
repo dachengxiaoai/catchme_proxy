@@ -251,16 +251,42 @@ class ProtocolPill extends StatelessWidget {
 class SignalLatencyBadge extends StatelessWidget {
   final int latencyMs;
   final SkinPalette palette;
+  final bool measuring;
 
   const SignalLatencyBadge({
     super.key,
     required this.latencyMs,
     required this.palette,
+    this.measuring = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    if (latencyMs < 0) {
+    if (measuring) {
+      return Text(
+        '测速中',
+        style: TextStyle(
+          color: palette.accentPrimary,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          fontFamily: 'monospace',
+        ),
+      );
+    }
+
+    if (latencyMs == -1) {
+      return Text(
+        '待测速',
+        style: TextStyle(
+          color: palette.textMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          fontFamily: 'monospace',
+        ),
+      );
+    }
+
+    if (latencyMs <= -2) {
       return Text(
         'Timeout',
         style: TextStyle(

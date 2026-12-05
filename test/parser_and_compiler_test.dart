@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:catchme_proxy/core/clash_api/clash_api_client.dart';
 import 'package:catchme_proxy/core/config_compiler/singbox_config_compiler.dart';
 import 'package:catchme_proxy/core/engine/core_engine_bridge.dart';
 import 'package:catchme_proxy/core/models/proxy_models.dart';
@@ -447,6 +448,61 @@ proxies:
         expect(await CoreEngineBridge.isLoopbackPortAvailable(resolved), isTrue);
       } finally {
         await blocker.close();
+      }
+    });
+  });
+
+  group('ClashApiClient 实时延迟回退与叶子节点穿透测试', () {
+    test('resolveActiveLeafOutboundTag 应穿透 PROXY -> AUTO-LOWEST 并返回具体节点', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final path = Uri.decodeComponent(req.uri.path);
+        req.response.headers.contentType = ContentType.json;
+        if (path == '/proxies/PROXY') {
+          req.response.write(jsonEncode({'now': 'AUTO-LOWEST'}));
+        } else if (path == '/proxies/AUTO-LOWEST') {
+          req.response.write(jsonEncode({'now': '香港专线'}));
+        } else {
+          req.response.write(jsonEncode({'type': 'VLESS'}));
+        }
+        await req.response.close();
+      });
+
+      try {
+        final client = ClashApiClient(port: server.port);
+        final leaf = await client.resolveActiveLeafOutboundTag('PROXY');
+        expect(leaf, '香港专线');
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('testNodeUrlDelayWithFallback 首个端点失败时应自动回退下一端点', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final testUrl = req.uri.queryParameters['url'] ?? '';
+        if (testUrl.contains('gstatic')) {
+          req.response.statusCode = 504;
+        } else {
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode({'delay': 128}));
+        }
+        await req.response.close();
+      });
+
+      try {
+        final client = ClashApiClient(port: server.port);
+        final delay = await client.testNodeUrlDelayWithFallback(
+          '香港专线',
+          urls: const [
+            'https://www.gstatic.com/generate_204',
+            'https://www.youtube.com/generate_204',
+          ],
+        );
+        expect(delay, 128);
+      } finally {
+        await server.close(force: true);
       }
     });
   });

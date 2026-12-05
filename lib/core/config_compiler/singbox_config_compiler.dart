@@ -202,8 +202,8 @@ class SingBoxConfigCompiler {
           'type': 'urltest',
           'tag': 'AUTO-LOWEST',
           'outbounds': autoLowestTags,
-          // 使用非 Cloudflare IP 的 Google 204 端点，每 2 分钟自动选优切换最低延迟线路
-          'url': 'https://www.youtube.com/generate_204',
+          // 使用 Google gstatic 204 轻量端点，每 2 分钟自动选优切换最低延迟线路（兼容 CF Workers）
+          'url': 'https://www.gstatic.com/generate_204',
           'interval': '2m',
           'tolerance': 30,
           'idle_timeout': '30m',
@@ -213,8 +213,8 @@ class SingBoxConfigCompiler {
           'type': 'urltest',
           'tag': 'AUTO-BEST',
           'outbounds': nodeTags,
-          // 使用非 Cloudflare IP 的 Google 204 端点，完美兼容 Cloudflare Workers VLESS 节点
-          'url': 'https://www.youtube.com/generate_204',
+          // 使用非 Cloudflare IP 的 Google gstatic 204 端点，完美兼容 Cloudflare Workers VLESS 节点
+          'url': 'https://www.gstatic.com/generate_204',
           'interval': '3m',
           'tolerance': 50,
           'idle_timeout': '30m',
