@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:catchme_proxy/core/config_compiler/singbox_config_compiler.dart';
+import 'package:catchme_proxy/core/engine/core_engine_bridge.dart';
 import 'package:catchme_proxy/core/models/proxy_models.dart';
 import 'package:catchme_proxy/core/parser/unified_profile_parser.dart';
 
@@ -423,6 +425,29 @@ proxies:
 
       final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
       expect(autoLowest['outbounds'], ['韩国节点']);
+    });
+  });
+
+  group('CoreEngineBridge 端口探测与日志清理测试', () {
+    test('stripAnsiCodes 应正确清理终端 ANSI 颜色控制符', () {
+      const raw = '\x1B[31mFATAL\x1B[0m[0000] listen tcp 127.0.0.1:7890: bind: address already in use';
+      expect(
+        CoreEngineBridge.stripAnsiCodes(raw),
+        'FATAL[0000] listen tcp 127.0.0.1:7890: bind: address already in use',
+      );
+    });
+
+    test('findAvailablePort 当首选端口被占用时应自动跳过并找到空闲端口', () async {
+      final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0, shared: false);
+      try {
+        final occupiedPort = blocker.port;
+        expect(await CoreEngineBridge.isLoopbackPortAvailable(occupiedPort), isFalse);
+        final resolved = await CoreEngineBridge.findAvailablePort(occupiedPort);
+        expect(resolved, isNot(occupiedPort));
+        expect(await CoreEngineBridge.isLoopbackPortAvailable(resolved), isTrue);
+      } finally {
+        await blocker.close();
+      }
     });
   });
 }

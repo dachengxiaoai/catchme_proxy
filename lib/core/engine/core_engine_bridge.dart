@@ -28,6 +28,57 @@ class CoreEngineBridge {
 
   bool get isMobile => Platform.isAndroid || Platform.isIOS;
 
+  /// 清理内核输出中的 ANSI 终端颜色控制符，避免 UI 吐司显示乱码
+  static String stripAnsiCodes(String input) =>
+      input.replaceAll(RegExp(r'\x1B\[[0-9;]*[a-zA-Z]'), '');
+
+  /// 探测本机回环 TCP 端口是否空闲可用
+  static Future<bool> isLoopbackPortAvailable(int port) async {
+    try {
+      final server = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        port,
+        shared: false,
+      );
+      await server.close();
+      return true;
+    } on SocketException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 轮询等待端口被操作系统释放，防止内核刚关闭时端口短暂处于 TIME_WAIT / 退出中
+  static Future<bool> waitUntilPortAvailable(
+    int port, {
+    Duration timeout = const Duration(milliseconds: 1800),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (await isLoopbackPortAvailable(port)) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return isLoopbackPortAvailable(port);
+  }
+
+  /// 从首选端口开始探测可用端口，避免与其他代理软件或残留进程冲突
+  static Future<int> findAvailablePort(
+    int preferredPort, {
+    Set<int> exclude = const {},
+    int maxProbe = 30,
+  }) async {
+    for (int offset = 0; offset <= maxProbe; offset++) {
+      final candidate = preferredPort + offset;
+      if (candidate > 65535) break;
+      if (exclude.contains(candidate)) continue;
+      if (await isLoopbackPortAvailable(candidate)) {
+        return candidate;
+      }
+    }
+    return preferredPort;
+  }
+
   /// 查找本地离线规则集目录 (cores/rules 或 Android filesDir/rules)
   static String? locateLocalRulesDir() {
     if (Platform.isAndroid) {
@@ -102,10 +153,80 @@ class CoreEngineBridge {
       _systemProxyApplied = false;
     }
 
-    if (_desktopProcess != null) {
-      _desktopProcess!.kill(ProcessSignal.sigterm);
-      _desktopProcess = null;
+    final proc = _desktopProcess;
+    _desktopProcess = null;
+    if (proc != null) {
+      try {
+        proc.kill(ProcessSignal.sigterm);
+        await proc.exitCode.timeout(const Duration(milliseconds: 2500));
+      } catch (_) {
+        try {
+          proc.kill(ProcessSignal.sigkill);
+          await proc.exitCode.timeout(const Duration(seconds: 1));
+        } catch (_) {}
+      }
     }
+  }
+
+  /// 仅清理本程序上次异常退出残留的 sing-box 孤儿进程，不影响用户本机其它代理软件
+  Future<void> _killOrphanedCatchMeSingBox() async {
+    try {
+      if (Platform.isWindows) {
+        await Process.run('powershell', [
+          '-NoProfile',
+          '-Command',
+          r'''Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'" | Where-Object { $_.CommandLine -like '*active_singbox_config.json*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }''',
+        ]);
+      } else if (Platform.isMacOS || Platform.isLinux) {
+        await Process.run('pkill', ['-f', 'active_singbox_config.json']);
+      }
+    } catch (_) {}
+  }
+
+  /// 启动桌面端内核前确保旧进程彻底退出、清理孤儿进程，并分配真正空闲的本地端口
+  Future<({int mixedPort, int apiPort, bool mixedPortChanged})> prepareDesktopPorts({
+    required int preferredMixedPort,
+    required int preferredApiPort,
+  }) async {
+    if (isMobile) {
+      return (
+        mixedPort: preferredMixedPort,
+        apiPort: preferredApiPort,
+        mixedPortChanged: false,
+      );
+    }
+
+    await stop();
+
+    var mixedFree = await waitUntilPortAvailable(
+      preferredMixedPort,
+      timeout: const Duration(milliseconds: 1200),
+    );
+    final apiFree = await isLoopbackPortAvailable(preferredApiPort);
+
+    if (!mixedFree || !apiFree) {
+      await _killOrphanedCatchMeSingBox();
+      if (!mixedFree) {
+        mixedFree = await waitUntilPortAvailable(
+          preferredMixedPort,
+          timeout: const Duration(milliseconds: 1500),
+        );
+      }
+    }
+
+    final resolvedMixed = mixedFree
+        ? preferredMixedPort
+        : await findAvailablePort(preferredMixedPort);
+    final resolvedApi = await findAvailablePort(
+      preferredApiPort,
+      exclude: {resolvedMixed},
+    );
+
+    return (
+      mixedPort: resolvedMixed,
+      apiPort: resolvedApi,
+      mixedPortChanged: resolvedMixed != preferredMixedPort,
+    );
   }
 
   Future<EngineStartResult> _startMobileVpn({
@@ -166,7 +287,7 @@ class CoreEngineBridge {
       // 1. 启动前先调用 sing-box check 预检配置合法性
       final checkRes = await Process.run(binaryPath, ['check', '-c', configPath]);
       if (checkRes.exitCode != 0) {
-        final errText = '${checkRes.stderr}\n${checkRes.stdout}'.trim();
+        final errText = stripAnsiCodes('${checkRes.stderr}\n${checkRes.stdout}'.trim());
         return EngineStartResult(
           success: false,
           runningRealCore: false,
@@ -202,13 +323,20 @@ class CoreEngineBridge {
       if (exitedEarly) {
         _desktopProcess = null;
         await _clearDesktopSystemProxy();
-        final logLine = recentLogs.toString().trim();
-        final hint = (inboundMode == InboundMode.tun &&
-                (logLine.toLowerCase().contains('access is denied') ||
-                    logLine.toLowerCase().contains('elevated') ||
-                    logLine.toLowerCase().contains('privilege')))
-            ? '开启 TUN 虚拟网卡需要管理员权限：请切换为「系统代理模式」，或右键以管理员身份运行本程序'
-            : '内核启动异常退出 (code $earlyExitCode): ${logLine.split('\n').last}';
+        final logLine = stripAnsiCodes(recentLogs.toString()).trim();
+        final lowerLog = logLine.toLowerCase();
+        String hint;
+        if (inboundMode == InboundMode.tun &&
+            (lowerLog.contains('access is denied') ||
+                lowerLog.contains('elevated') ||
+                lowerLog.contains('privilege'))) {
+          hint = '开启 TUN 虚拟网卡需要管理员权限：请切换为「系统代理模式」，或右键以管理员身份运行本程序';
+        } else if (lowerLog.contains('address already in use') ||
+            lowerLog.contains('only one usage of each socket address')) {
+          hint = '本地代理端口 127.0.0.1:$mixedPort 被占用，请点击重连（将自动清理残留并切换空闲端口）';
+        } else {
+          hint = '内核启动异常退出 (code $earlyExitCode): ${logLine.split('\n').last}';
+        }
         return EngineStartResult(
           success: false,
           runningRealCore: false,

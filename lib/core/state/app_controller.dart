@@ -261,7 +261,7 @@ final appControllerProvider = NotifierProvider<AppController, ProxyAppState>(App
 
 class AppController extends Notifier<ProxyAppState> {
   final CoreEngineBridge _engine = CoreEngineBridge();
-  final ClashApiClient _clashApi = const ClashApiClient();
+  ClashApiClient _clashApi = const ClashApiClient();
   final Random _rng = Random();
 
   Timer? _telemetryTimer;
@@ -483,6 +483,7 @@ class AppController extends Notifier<ProxyAppState> {
       fakeIpEnabled: state.fakeIpEnabled,
       allowLan: state.allowLan,
       mixedPort: state.mixedPort,
+      clashApiPort: _clashApi.port,
       isMobilePlatform: isMobile,
       isAndroidPlatform: Platform.isAndroid,
       iosLowMemoryMode: Platform.isIOS,
@@ -523,6 +524,15 @@ class AppController extends Notifier<ProxyAppState> {
     }
 
     state = state.copyWith(connecting: true);
+    final ports = await _engine.prepareDesktopPorts(
+      preferredMixedPort: state.mixedPort,
+      preferredApiPort: _clashApi.port,
+    );
+    _clashApi = ClashApiClient(port: ports.apiPort);
+    if (ports.mixedPort != state.mixedPort) {
+      state = state.copyWith(mixedPort: ports.mixedPort);
+    }
+
     _compiledAutoPoolSignature = _computeAutoPoolSignature();
     final compiledJson = SingBoxConfigCompiler.compileJsonString(
       nodes: realNodes,
@@ -534,18 +544,22 @@ class AppController extends Notifier<ProxyAppState> {
     final res = await _engine.start(
       compiledSingBoxJson: compiledJson,
       inboundMode: state.inboundMode,
-      mixedPort: state.mixedPort,
+      mixedPort: ports.mixedPort,
       perAppMode: state.perAppProxyMode,
     );
+
+    final finalMessage = (res.success && ports.mixedPortChanged)
+        ? '${res.message}（原端口已被占用，已自动切换至 127.0.0.1:${ports.mixedPort}）'
+        : res.message;
 
     if (!res.success) {
       state = state.copyWith(
         connected: false,
         connecting: false,
         runningRealCore: false,
-        statusBannerMessage: res.message,
+        statusBannerMessage: finalMessage,
       );
-      return res.message;
+      return finalMessage;
     }
 
     state = state.copyWith(
@@ -553,10 +567,10 @@ class AppController extends Notifier<ProxyAppState> {
       connecting: false,
       runningRealCore: res.runningRealCore,
       uptimeSeconds: 0,
-      statusBannerMessage: res.message,
+      statusBannerMessage: finalMessage,
     );
     _startTelemetryLoop(useRealClashWs: res.runningRealCore);
-    return res.message;
+    return finalMessage;
   }
 
   void _startTelemetryLoop({required bool useRealClashWs}) {
