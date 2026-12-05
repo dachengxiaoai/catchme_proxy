@@ -101,6 +101,20 @@ class ClashApiClient {
     }
   }
 
+  /// 查询策略组当前选中的出站节点 Tag (如 AUTO-LOWEST 选出的最低延迟线路)
+  Future<String?> fetchGroupCurrentOutbound(String groupTag) async {
+    try {
+      final url = Uri.parse('$_httpBase/proxies/${Uri.encodeComponent(groupTag)}');
+      final res = await http.get(url, headers: _headers).timeout(const Duration(seconds: 2));
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final now = (body['now'] ?? '').toString().trim();
+      return now.isNotEmpty ? now : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 拉取当前活跃连接列表
   Future<List<ActiveConnectionItem>> fetchActiveConnections() async {
     try {

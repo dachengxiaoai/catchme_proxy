@@ -294,5 +294,135 @@ proxies:
       expect(chained['username'], 'user1');
       expect(chained['detour'], '前置节点');
     });
+
+    test('开启自动最低延迟且默认全部线路时，AUTO-LOWEST 应包含全部真实节点与链式代理且 PROXY 默认指向 AUTO-LOWEST', () {
+      const n1 = ProxyNode(
+        id: 'n1',
+        name: '日本节点',
+        regionCode: 'JP',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'jp.test.net',
+        serverPort: 443,
+        password: 'pw1',
+        tlsEnabled: true,
+      );
+      const n2 = ProxyNode(
+        id: 'n2',
+        name: '新加坡节点',
+        regionCode: 'SG',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.10',
+        serverPort: 1080,
+      );
+      const chain = ProxyChain(
+        id: 'ch1',
+        name: '日转新',
+        frontNodeId: 'n1',
+        frontKey: '',
+        landingNodeId: 'n2',
+        landingKey: '',
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [n1, n2],
+        selectedNodeId: 'n1',
+        chains: const [chain],
+        options: const CompilerOptions(
+          autoSelectLowestLatency: true,
+          autoSelectAllLines: true,
+        ),
+      );
+
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final proxy = outbounds.firstWhere((o) => o['tag'] == 'PROXY');
+      expect(proxy['default'], 'AUTO-LOWEST');
+      expect((proxy['outbounds'] as List).first, 'AUTO-LOWEST');
+
+      final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
+      expect(autoLowest['type'], 'urltest');
+      expect(autoLowest['outbounds'], ['日本节点', '新加坡节点', '⛓ 日转新']);
+    });
+
+    test('自定义候选线路池时，AUTO-LOWEST 应仅包含所选节点与链式代理且 AUTO-BEST 保持无环', () {
+      const n1 = ProxyNode(
+        id: 'n1',
+        name: '香港中转',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'hk.test.net',
+        serverPort: 443,
+        password: 'pw1',
+        tlsEnabled: true,
+      );
+      const n2 = ProxyNode(
+        id: 'n2',
+        name: '美国落地',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.20',
+        serverPort: 1080,
+      );
+      const chainAutoFront = ProxyChain(
+        id: 'ch_auto',
+        name: '选优转美',
+        frontNodeId: ProxyChain.autoBestId,
+        frontKey: '',
+        landingNodeId: 'n2',
+        landingKey: '',
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [n1, n2],
+        selectedNodeId: 'n1',
+        chains: const [chainAutoFront],
+        options: const CompilerOptions(
+          autoSelectLowestLatency: true,
+          autoSelectAllLines: false,
+          autoSelectLineIds: ['n2', 'ch_auto'],
+        ),
+      );
+
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
+      expect(autoLowest['outbounds'], ['美国落地', '⛓ 选优转美']);
+
+      final autoBest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-BEST');
+      expect(autoBest['outbounds'], ['香港中转', '美国落地']);
+    });
+
+    test('自定义候选线路为空或均失效时，AUTO-LOWEST 应安全回退至全部真实节点', () {
+      const n1 = ProxyNode(
+        id: 'n1',
+        name: '韩国节点',
+        regionCode: 'KR',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'kr.test.net',
+        serverPort: 443,
+        password: 'pw1',
+        tlsEnabled: true,
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [n1],
+        selectedNodeId: 'n1',
+        options: const CompilerOptions(
+          autoSelectLowestLatency: false,
+          autoSelectAllLines: false,
+          autoSelectLineIds: ['deleted_node_id'],
+        ),
+      );
+
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final proxy = outbounds.firstWhere((o) => o['tag'] == 'PROXY');
+      expect(proxy['default'], '韩国节点');
+
+      final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
+      expect(autoLowest['outbounds'], ['韩国节点']);
+    });
   });
 }

@@ -53,6 +53,10 @@ class ProxyAppState {
   final String skippedUpdateVersion;
   final bool checkingUpdate;
   final UpdateCheckResult? availableUpdate;
+  final bool autoSelectLowestLatency;
+  final bool autoSelectAllLines;
+  final List<String> autoSelectLineIds;
+  final String? autoSelectedOutboundTag;
 
   const ProxyAppState({
     this.skin = AppSkin.aurora,
@@ -93,7 +97,56 @@ class ProxyAppState {
     this.skippedUpdateVersion = '',
     this.checkingUpdate = false,
     this.availableUpdate,
+    this.autoSelectLowestLatency = false,
+    this.autoSelectAllLines = true,
+    this.autoSelectLineIds = const [],
+    this.autoSelectedOutboundTag,
   });
+
+  List<ProxyNode> get realNodes => nodes.where((n) => !n.server.endsWith('.example.com')).toList();
+
+  int get totalAvailableLinesCount => realNodes.length + chains.length;
+
+  int get activeAutoSelectPoolCount {
+    if (autoSelectAllLines) return totalAvailableLinesCount;
+    final validNodeIds = realNodes.map((n) => n.id).toSet();
+    final validChainIds = chains.map((c) => c.id).toSet();
+    final count = autoSelectLineIds.where((id) => validNodeIds.contains(id) || validChainIds.contains(id)).toSet().length;
+    return count > 0 ? count : totalAvailableLinesCount;
+  }
+
+  ProxyNode? get lowestLatencyCandidateNode {
+    final reals = realNodes;
+    if (reals.isEmpty && chains.isEmpty) return null;
+    final selectedSet = autoSelectLineIds.toSet();
+    final useAll = autoSelectAllLines || selectedSet.isEmpty;
+
+    ProxyNode? bestNode;
+    int bestMs = 999999;
+
+    for (final n in reals) {
+      if (!useAll && !selectedSet.contains(n.id)) continue;
+      if (n.latencyMs > 0 && n.latencyMs < bestMs) {
+        bestMs = n.latencyMs;
+        bestNode = n;
+      }
+    }
+    for (final c in chains) {
+      if (!useAll && !selectedSet.contains(c.id)) continue;
+      final ms = chainLatency[c.id] ?? -1;
+      final landing = ProxyChain.resolveNode(reals, c.landingNodeId, c.landingKey);
+      if (landing != null && ms > 0 && ms < bestMs) {
+        bestMs = ms;
+        bestNode = landing.copyWith(name: '⛓ ${c.name}', latencyMs: ms);
+      }
+    }
+    if (bestNode != null) return bestNode;
+    if (reals.isNotEmpty) {
+      if (useAll) return reals.first;
+      return reals.where((n) => selectedSet.contains(n.id)).firstOrNull ?? reals.first;
+    }
+    return null;
+  }
 
   ProxyChain? get activeChain => chains.where((c) => c.id == selectedNodeId).firstOrNull;
 
@@ -151,6 +204,11 @@ class ProxyAppState {
     bool? checkingUpdate,
     UpdateCheckResult? availableUpdate,
     bool clearAvailableUpdate = false,
+    bool? autoSelectLowestLatency,
+    bool? autoSelectAllLines,
+    List<String>? autoSelectLineIds,
+    String? autoSelectedOutboundTag,
+    bool clearAutoSelectedTag = false,
   }) {
     return ProxyAppState(
       skin: skin ?? this.skin,
@@ -190,6 +248,11 @@ class ProxyAppState {
       skippedUpdateVersion: skippedUpdateVersion ?? this.skippedUpdateVersion,
       checkingUpdate: checkingUpdate ?? this.checkingUpdate,
       availableUpdate: clearAvailableUpdate ? null : (availableUpdate ?? this.availableUpdate),
+      autoSelectLowestLatency: autoSelectLowestLatency ?? this.autoSelectLowestLatency,
+      autoSelectAllLines: autoSelectAllLines ?? this.autoSelectAllLines,
+      autoSelectLineIds: autoSelectLineIds ?? this.autoSelectLineIds,
+      autoSelectedOutboundTag:
+          clearAutoSelectedTag ? null : (autoSelectedOutboundTag ?? this.autoSelectedOutboundTag),
     );
   }
 }
@@ -203,6 +266,19 @@ class AppController extends Notifier<ProxyAppState> {
 
   Timer? _telemetryTimer;
   StreamSubscription<({int upBytesPerSec, int downBytesPerSec})>? _wsTrafficSub;
+  String _compiledAutoPoolSignature = '';
+
+  String _computeAutoPoolSignature() {
+    if (state.autoSelectAllLines) {
+      final allIds = [
+        ...state.realNodes.map((n) => n.id),
+        ...state.chains.map((c) => c.id),
+      ];
+      return 'ALL:${allIds.join(',')}';
+    }
+    final validIds = state.autoSelectLineIds.toList()..sort();
+    return 'CUSTOM:${validIds.join(',')}';
+  }
 
   @override
   ProxyAppState build() {
@@ -273,9 +349,20 @@ class AppController extends Notifier<ProxyAppState> {
       final skinStr = map['skin'] as String?;
       final autoCheckUpdate = map['auto_check_update'] is bool ? map['auto_check_update'] as bool : true;
       final skippedUpdateVersion = (map['skipped_update_version'] ?? '').toString();
+      final autoLowest =
+          map['auto_select_lowest_latency'] is bool ? map['auto_select_lowest_latency'] as bool : false;
+      final autoAll = map['auto_select_all_lines'] is bool ? map['auto_select_all_lines'] as bool : true;
+      final autoLineIds = (map['auto_select_line_ids'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList();
       state = state.copyWith(
         autoCheckUpdate: autoCheckUpdate,
         skippedUpdateVersion: skippedUpdateVersion,
+        autoSelectLowestLatency: autoLowest,
+        autoSelectAllLines: autoAll,
+        autoSelectLineIds: autoLineIds,
+        selectedGroup: autoLowest ? 'auto' : 'manual',
       );
       final savedNodesRaw = map['saved_nodes'] as List<dynamic>?;
       final savedProfilesRaw = map['saved_profiles'] as List<dynamic>?;
@@ -370,6 +457,9 @@ class AppController extends Notifier<ProxyAppState> {
       'skin': state.skin.name,
       'auto_check_update': state.autoCheckUpdate,
       'skipped_update_version': state.skippedUpdateVersion,
+      'auto_select_lowest_latency': state.autoSelectLowestLatency,
+      'auto_select_all_lines': state.autoSelectAllLines,
+      'auto_select_line_ids': state.autoSelectLineIds,
       'saved_nodes': state.nodes.map((n) => n.toJson()).toList(),
       'saved_profiles': state.profiles.map((p) => p.toJson()).toList(),
       'saved_chains': state.chains.map((c) => c.toJson()).toList(),
@@ -399,6 +489,9 @@ class AppController extends Notifier<ProxyAppState> {
       perAppProxyMode: state.perAppProxyMode,
       customRules: state.customRules,
       localRulesDir: CoreEngineBridge.locateLocalRulesDir(),
+      autoSelectLowestLatency: state.autoSelectLowestLatency,
+      autoSelectAllLines: state.autoSelectAllLines,
+      autoSelectLineIds: state.autoSelectLineIds,
     );
   }
 
@@ -418,6 +511,7 @@ class AppController extends Notifier<ProxyAppState> {
         upSpeedKB: 0,
         liveLatencyMs: -1,
         exitIpInfo: '',
+        clearAutoSelectedTag: true,
         statusBannerMessage: '已安全断开代理并还原系统网络',
       );
       return '已安全断开代理并还原系统网络';
@@ -429,6 +523,7 @@ class AppController extends Notifier<ProxyAppState> {
     }
 
     state = state.copyWith(connecting: true);
+    _compiledAutoPoolSignature = _computeAutoPoolSignature();
     final compiledJson = SingBoxConfigCompiler.compileJsonString(
       nodes: realNodes,
       selectedNodeId: state.selectedNodeId,
@@ -485,9 +580,12 @@ class AppController extends Notifier<ProxyAppState> {
           final liveConns = await _clashApi.fetchActiveConnections();
           state = state.copyWith(connections: liveConns);
         }
-        // 首次连接后第 1 秒以及之后每 6 秒自动刷新仪表盘实时延迟
+        // 首次连接后第 1 秒以及之后每 6 秒自动刷新仪表盘实时延迟及自动优选命中节点
         if (state.uptimeSeconds == 1 || state.uptimeSeconds % 6 == 0) {
           unawaited(refreshLiveLatency());
+          if (state.autoSelectLowestLatency) {
+            unawaited(refreshAutoSelectedOutbound());
+          }
         }
       } else {
         final nextDown = max(240.0, min(14500.0, (state.downSpeedKB == 0 ? 4800 : state.downSpeedKB) + (_rng.nextDouble() * 3200 - 1600)));
@@ -555,15 +653,110 @@ class AppController extends Notifier<ProxyAppState> {
     return '已切换为 ${mode.label}';
   }
 
-  void setSelectedGroup(String group) {
+  Future<String> setSelectedGroup(String group) async {
+    if (group == 'auto') {
+      return setAutoSelectLowestLatency(true);
+    }
+    if (group == 'manual') {
+      return setAutoSelectLowestLatency(false);
+    }
     state = state.copyWith(selectedGroup: group);
-    if (group == 'auto' && state.connected && state.runningRealCore) {
-      _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: 'AUTO-BEST');
+    return '已切换策略视图';
+  }
+
+  /// 开启或关闭「自动选择最低延迟线路」
+  Future<String> setAutoSelectLowestLatency(bool enabled) async {
+    state = state.copyWith(
+      autoSelectLowestLatency: enabled,
+      selectedGroup: enabled ? 'auto' : 'manual',
+      clearAutoSelectedTag: !enabled,
+    );
+    await _persistState();
+
+    if (state.connected && state.runningRealCore) {
+      if (enabled) {
+        if (_computeAutoPoolSignature() != _compiledAutoPoolSignature) {
+          await toggleConnection();
+          await toggleConnection();
+        } else {
+          await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: 'AUTO-LOWEST');
+          unawaited(refreshAutoSelectedOutbound());
+          unawaited(refreshLiveLatency());
+        }
+      } else {
+        final targetId = state.selectedNodeId;
+        String? targetTag = targetId == null ? null : SingBoxConfigCompiler.buildChainTagMap(state.chains)[targetId];
+        if (targetTag == null && targetId != null) {
+          targetTag = SingBoxConfigCompiler.buildUniqueTagMap(state.realNodes)[targetId];
+        }
+        if (targetTag != null) {
+          await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: targetTag);
+        } else {
+          await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: 'AUTO-BEST');
+        }
+        unawaited(refreshLiveLatency());
+      }
+    }
+
+    if (!enabled) {
+      return '已关闭自动选择最低延迟线路，切回手动指定线路';
+    }
+    final count = state.activeAutoSelectPoolCount;
+    return '已开启自动选择最低延迟线路（候选 $count 条线路）';
+  }
+
+  /// 更新自动选择最低延迟的候选线路池
+  Future<String> updateAutoSelectPool({
+    required bool useAllLines,
+    required List<String> selectedLineIds,
+  }) async {
+    final validNodeIds = state.realNodes.map((n) => n.id).toSet();
+    final validChainIds = state.chains.map((c) => c.id).toSet();
+    final validIds = selectedLineIds
+        .where((id) => validNodeIds.contains(id) || validChainIds.contains(id))
+        .toSet()
+        .toList();
+
+    if (!useAllLines && validIds.isEmpty) {
+      return '请至少选择 1 条候选线路，或开启「默认全部线路」';
+    }
+
+    state = state.copyWith(
+      autoSelectAllLines: useAllLines,
+      autoSelectLineIds: useAllLines ? const [] : validIds,
+    );
+    await _persistState();
+
+    if (state.connected && state.autoSelectLowestLatency) {
+      await toggleConnection();
+      await toggleConnection();
+      unawaited(refreshAutoSelectedOutbound());
+    }
+
+    return useAllLines
+        ? '已更新自动切换候选池：默认全部线路（共 ${state.totalAvailableLinesCount} 条）'
+        : '已更新自动切换候选池：已自选 ${validIds.length} 条线路';
+  }
+
+  /// 同步查询 AUTO-LOWEST 当前实际选中的出站 Tag
+  Future<void> refreshAutoSelectedOutbound() async {
+    if (!state.connected || !state.runningRealCore || !state.autoSelectLowestLatency) return;
+    final currentTag = await _clashApi.fetchGroupCurrentOutbound('AUTO-LOWEST');
+    if (mountedOrActive(currentTag)) {
+      state = state.copyWith(autoSelectedOutboundTag: currentTag);
     }
   }
 
+  bool mountedOrActive(String? tag) => tag != null && tag.isNotEmpty && state.connected && state.autoSelectLowestLatency;
+
   Future<void> selectNode(String nodeId) async {
-    state = state.copyWith(selectedNodeId: nodeId, selectedGroup: 'manual');
+    state = state.copyWith(
+      selectedNodeId: nodeId,
+      selectedGroup: 'manual',
+      autoSelectLowestLatency: false,
+      clearAutoSelectedTag: true,
+    );
+    await _persistState();
     if (state.connected && state.runningRealCore) {
       String? targetTag = SingBoxConfigCompiler.buildChainTagMap(state.chains)[nodeId];
       if (targetTag == null) {
@@ -691,9 +884,13 @@ class AppController extends Notifier<ProxyAppState> {
   Future<String> removeChain(String chainId) async {
     final wasSelected = state.selectedNodeId == chainId;
     final nextMap = Map<String, int>.from(state.chainLatency)..remove(chainId);
+    final nextAutoIds = state.autoSelectLineIds.where((id) => id != chainId).toList();
+    final nextUseAll = state.autoSelectAllLines || nextAutoIds.isEmpty;
     state = state.copyWith(
       chains: state.chains.where((c) => c.id != chainId).toList(),
       chainLatency: nextMap,
+      autoSelectAllLines: nextUseAll,
+      autoSelectLineIds: nextUseAll ? const [] : nextAutoIds,
       selectedNodeId: wasSelected && state.nodes.isNotEmpty ? state.nodes.first.id : null,
     );
     await _persistState();
@@ -791,6 +988,11 @@ class AppController extends Notifier<ProxyAppState> {
     );
     _persistState();
     unawaited(resolveNodesIpLocations());
+    if (state.connected && state.runningRealCore && state.autoSelectLowestLatency) {
+      await _clashApi.testNodeUrlDelay('AUTO-LOWEST', timeoutMs: 8000);
+      await refreshAutoSelectedOutbound();
+      await refreshLiveLatency();
+    }
   }
 
   bool _resolvingIpLocations = false;
@@ -1046,8 +1248,15 @@ class AppController extends Notifier<ProxyAppState> {
     final nextSelected = state.selectedNodeId == nodeId
         ? (remaining.isNotEmpty ? remaining.first.id : null)
         : state.selectedNodeId;
+    final nextAutoIds = state.autoSelectLineIds.where((id) => id != nodeId).toList();
+    final nextUseAll = state.autoSelectAllLines || nextAutoIds.isEmpty;
 
-    state = state.copyWith(nodes: remaining, selectedNodeId: nextSelected);
+    state = state.copyWith(
+      nodes: remaining,
+      selectedNodeId: nextSelected,
+      autoSelectAllLines: nextUseAll,
+      autoSelectLineIds: nextUseAll ? const [] : nextAutoIds,
+    );
     await _persistState();
 
     if (state.connected) {
@@ -1091,12 +1300,20 @@ class AppController extends Notifier<ProxyAppState> {
     }
 
     final remainingNodes = state.nodes.where((n) => n.profileId != profileId).toList();
+    final validRemainingIds = {
+      ...remainingNodes.map((n) => n.id),
+      ...state.chains.map((c) => c.id),
+    };
+    final nextAutoIds = state.autoSelectLineIds.where(validRemainingIds.contains).toList();
+    final nextUseAll = state.autoSelectAllLines || nextAutoIds.isEmpty;
     final selectedRemoved =
         state.selectedNodeId != null && !remainingNodes.any((n) => n.id == state.selectedNodeId);
 
     state = state.copyWith(
       profiles: remainingProfiles,
       nodes: remainingNodes,
+      autoSelectAllLines: nextUseAll,
+      autoSelectLineIds: nextUseAll ? const [] : nextAutoIds,
       selectedNodeId: selectedRemoved ? remainingNodes.firstOrNull?.id : state.selectedNodeId,
     );
     await _persistState();

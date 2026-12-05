@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/skin_tokens.dart';
 import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
+import '../proxies/auto_select_dialog.dart';
 import 'widgets/bezier_traffic_chart.dart';
 import 'widgets/power_orb_button.dart';
 
@@ -24,7 +25,10 @@ class DashboardPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
-    final activeNode = appState.activeNode;
+    final isAutoMode = appState.autoSelectLowestLatency;
+    final activeNode = isAutoMode
+        ? (appState.lowestLatencyCandidateNode ?? appState.activeNode)
+        : appState.activeNode;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -131,12 +135,16 @@ class DashboardPage extends ConsumerWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '当前生效节点 · 点击切换',
+                                isAutoMode
+                                    ? '自动选择最低延迟 · 候选 ${appState.activeAutoSelectPoolCount} 条线路 · 点击管理'
+                                    : '当前生效节点 · 点击切换',
                                 style: TextStyle(fontSize: 11, color: palette.textMuted),
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                activeNode.name,
+                                isAutoMode
+                                    ? '⚡ 自动优选 · ${appState.autoSelectedOutboundTag ?? activeNode.name}'
+                                    : activeNode.name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -228,6 +236,56 @@ class DashboardPage extends ConsumerWidget {
                       final msg = await ctrl.setInboundMode(m);
                       onShowToast(msg);
                     },
+                  ),
+                  const SizedBox(height: 14),
+                  Divider(height: 1, color: palette.borderSubtle),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '自动选择最低延迟线路',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              appState.autoSelectAllLines
+                                  ? '候选池：默认全部线路（${appState.totalAvailableLinesCount} 条）'
+                                  : '候选池：已自选 ${appState.activeAutoSelectPoolCount} / ${appState.totalAvailableLinesCount} 条',
+                              style: TextStyle(fontSize: 11, color: palette.textMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => AutoSelectLinesDialog.show(
+                          context,
+                          palette: palette,
+                          onShowToast: onShowToast,
+                        ),
+                        icon: Icon(Icons.tune_rounded, size: 15, color: palette.accentPrimary),
+                        label: Text(
+                          '配置线路',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Switch.adaptive(
+                        value: isAutoMode,
+                        activeTrackColor: palette.accentPrimary,
+                        onChanged: (v) async {
+                          final msg = await ctrl.setAutoSelectLowestLatency(v);
+                          onShowToast(msg);
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),

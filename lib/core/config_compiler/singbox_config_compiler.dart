@@ -19,6 +19,9 @@ class CompilerOptions {
   final List<String> bypassedWindowsProcesses;
   final List<CustomRoutingRule> customRules;
   final String? localRulesDir;
+  final bool autoSelectLowestLatency;
+  final bool autoSelectAllLines;
+  final List<String> autoSelectLineIds;
 
   const CompilerOptions({
     this.inboundMode = InboundMode.systemProxy,
@@ -41,6 +44,9 @@ class CompilerOptions {
     ],
     this.customRules = const [],
     this.localRulesDir,
+    this.autoSelectLowestLatency = false,
+    this.autoSelectAllLines = true,
+    this.autoSelectLineIds = const [],
   });
 }
 
@@ -64,7 +70,7 @@ class SingBoxConfigCompiler {
   /// 生成全局 100% 唯一且稳定的节点 Tag 映射表，彻底杜绝 duplicate outbound/endpoint tag
   static Map<String, String> buildUniqueTagMap(List<ProxyNode> nodes) {
     final Map<String, String> idToTag = {};
-    final Set<String> usedTags = {'PROXY', 'AUTO-BEST', 'DIRECT'};
+    final Set<String> usedTags = {'PROXY', 'AUTO-BEST', 'AUTO-LOWEST', 'DIRECT'};
     for (int i = 0; i < nodes.length; i++) {
       final n = nodes[i];
       String candidate = n.name.trim().isEmpty ? 'Node-${i + 1}' : n.name.trim();
@@ -143,9 +149,31 @@ class SingBoxConfigCompiler {
 
     final selectedNode = effectiveNodes.where((n) => n.id == selectedNodeId).firstOrNull;
     final selectedChainTag = selectedNodeId == null ? null : chainTagMap[selectedNodeId];
-    final String defaultProxyTarget = (selectedChainTag != null && chainTags.contains(selectedChainTag))
+    final String manualOrFallbackTarget = (selectedChainTag != null && chainTags.contains(selectedChainTag))
         ? selectedChainTag
-        : (selectedNode != null ? tagMap[selectedNode.id]! : 'AUTO-BEST');
+        : (selectedNode != null ? tagMap[selectedNode.id]! : 'AUTO-LOWEST');
+    final String defaultProxyTarget =
+        options.autoSelectLowestLatency ? 'AUTO-LOWEST' : manualOrFallbackTarget;
+
+    // 构建自动最低延迟候选列表：默认包含全部真实节点与链式代理；自定义时仅包含用户勾选线路
+    final Set<String> allAvailablePool = {...nodeTags, ...chainTags};
+    final List<String> autoLowestTags = [];
+    if (options.autoSelectAllLines) {
+      autoLowestTags.addAll(nodeTags);
+      autoLowestTags.addAll(chainTags);
+    } else {
+      final Set<String> seenTags = {};
+      for (final id in options.autoSelectLineIds) {
+        final mappedTag = tagMap[id] ?? chainTagMap[id];
+        if (mappedTag != null && allAvailablePool.contains(mappedTag) && seenTags.add(mappedTag)) {
+          autoLowestTags.add(mappedTag);
+        }
+      }
+      if (autoLowestTags.isEmpty) {
+        autoLowestTags.addAll(nodeTags);
+        autoLowestTags.addAll(chainTags);
+      }
+    }
 
     final wgNodes = effectiveNodes.where((n) => n.protocol == ProxyProtocol.wireguard).toList();
     final nonWgNodes = effectiveNodes.where((n) => n.protocol != ProxyProtocol.wireguard).toList();
@@ -166,9 +194,20 @@ class SingBoxConfigCompiler {
         {
           'type': 'selector',
           'tag': 'PROXY',
-          'outbounds': ['AUTO-BEST', ...chainTags, ...nodeTags, 'DIRECT'],
+          'outbounds': ['AUTO-LOWEST', 'AUTO-BEST', ...chainTags, ...nodeTags, 'DIRECT'],
           'default': defaultProxyTarget,
           'interrupt_exist_connections': true,
+        },
+        {
+          'type': 'urltest',
+          'tag': 'AUTO-LOWEST',
+          'outbounds': autoLowestTags,
+          // 使用非 Cloudflare IP 的 Google 204 端点，每 2 分钟自动选优切换最低延迟线路
+          'url': 'https://www.youtube.com/generate_204',
+          'interval': '2m',
+          'tolerance': 30,
+          'idle_timeout': '30m',
+          'interrupt_exist_connections': false,
         },
         {
           'type': 'urltest',

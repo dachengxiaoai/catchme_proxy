@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/skin_tokens.dart';
+import '../../core/config_compiler/singbox_config_compiler.dart';
 import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
+import 'auto_select_section.dart';
 import 'chain_proxy_section.dart';
 import 'node_editor_dialog.dart';
 
@@ -38,6 +40,7 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     final palette = widget.palette;
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final nodeTagMap = SingBoxConfigCompiler.buildUniqueTagMap(appState.realNodes);
 
     final query = _searchCtrl.text.trim().toLowerCase();
     final List<ProxyNode> filteredNodes = appState.nodes.where((n) {
@@ -171,7 +174,12 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
               return Padding(
                 padding: const EdgeInsets.only(right: 10),
                 child: GestureDetector(
-                  onTap: () => ctrl.setSelectedGroup(g.$1),
+                  onTap: () async {
+                    final msg = await ctrl.setSelectedGroup(g.$1);
+                    if (g.$1 == 'auto' || g.$1 == 'manual') {
+                      widget.onShowToast(msg);
+                    }
+                  },
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 200),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -291,6 +299,11 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
           ),
         ),
         const SizedBox(height: 14),
+        AutoSelectSection(
+          palette: palette,
+          onShowToast: widget.onShowToast,
+        ),
+        const SizedBox(height: 14),
         ChainProxySection(
           palette: palette,
           searchQuery: _searchCtrl.text,
@@ -318,7 +331,11 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                 spacing: 12,
                 runSpacing: 12,
                 children: filteredNodes.map((node) {
-                  final selected = node.id == appState.selectedNodeId;
+                  final autoMatched = appState.autoSelectLowestLatency &&
+                      appState.autoSelectedOutboundTag != null &&
+                      nodeTagMap[node.id] == appState.autoSelectedOutboundTag;
+                  final selected = (!appState.autoSelectLowestLatency && node.id == appState.selectedNodeId) ||
+                      autoMatched;
                   return SizedBox(
                     width: cardWidth,
                     child: GlassCard(
@@ -327,8 +344,11 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                       borderRadius: 20,
                       padding: const EdgeInsets.all(14),
                       onTap: () {
+                        final wasAuto = appState.autoSelectLowestLatency;
                         ctrl.selectNode(node.id);
-                        widget.onShowToast('已热切换至节点：${node.name}');
+                        widget.onShowToast(
+                          wasAuto ? '已切换为手动线路：${node.name}' : '已热切换至节点：${node.name}',
+                        );
                       },
                       child: Row(
                         children: [
@@ -366,6 +386,22 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     ProtocolPill(badge: node.protocolBadge),
+                                    if (autoMatched)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          gradient: palette.brandGradient,
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: const Text(
+                                          '⚡ 自动优选',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
