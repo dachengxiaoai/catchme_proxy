@@ -157,14 +157,104 @@ class CoreEngineBridge {
     _desktopProcess = null;
     if (proc != null) {
       try {
-        proc.kill(ProcessSignal.sigterm);
+        final signaled = proc.kill(ProcessSignal.sigterm);
+        if (!signaled && Platform.isMacOS) {
+          await Process.run('osascript', [
+            '-e',
+            'do shell script "kill -TERM ${proc.pid} 2>/dev/null || true" with administrator privileges',
+          ]);
+        }
         await proc.exitCode.timeout(const Duration(milliseconds: 2500));
       } catch (_) {
         try {
-          proc.kill(ProcessSignal.sigkill);
+          final killed = proc.kill(ProcessSignal.sigkill);
+          if (!killed && Platform.isMacOS) {
+            await Process.run('osascript', [
+              '-e',
+              'do shell script "kill -KILL ${proc.pid} 2>/dev/null || true" with administrator privileges',
+            ]);
+          }
           await proc.exitCode.timeout(const Duration(seconds: 1));
         } catch (_) {}
       }
+    }
+  }
+
+  static String escapeShellSingleQuote(String value) =>
+      "'${value.replaceAll("'", "'\\''")}'";
+
+  static String escapeAppleScriptDoubleQuote(String value) =>
+      value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+
+  /// 解析 macOS `stat -f '%u %Op'` 输出，校验是否已具备 root (uid=0) 与 setuid (04000) 权限
+  static bool isMacOsStatRootSetuid(String statOutput) {
+    final parts = statOutput.trim().split(RegExp(r'\s+'));
+    if (parts.length < 2) return false;
+    if (parts[0] != '0') return false;
+    final octalMode = int.tryParse(parts[1], radix: 8);
+    if (octalMode == null) return false;
+    return (octalMode & 0x800) != 0;
+  }
+
+  Future<bool> _hasMacOsTunPrivilege(String binaryPath) async {
+    try {
+      final res = await Process.run('stat', ['-f', '%u %Op', binaryPath]);
+      if (res.exitCode != 0) return false;
+      return isMacOsStatRootSetuid(res.stdout.toString());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// macOS 方案 1：准备并按需通过系统弹窗授权专用的 setuid `sing-box-tun` 内核（系统代理仍保持非 root）
+  Future<({String? binaryPath, String? errorMessage})> _prepareMacOsTunBinary(
+    String sourceBinaryPath,
+    String supportDirPath,
+  ) async {
+    final targetPath = p.join(supportDirPath, 'sing-box-tun');
+    final sourceFile = File(sourceBinaryPath);
+    final targetFile = File(targetPath);
+
+    try {
+      final sourceLen = await sourceFile.length();
+      final needCopy = !await targetFile.exists() || await targetFile.length() != sourceLen;
+      if (needCopy) {
+        if (await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        await sourceFile.copy(targetPath);
+        await Process.run('chmod', ['+x', targetPath]);
+      }
+
+      if (await _hasMacOsTunPrivilege(targetPath)) {
+        return (binaryPath: targetPath, errorMessage: null);
+      }
+
+      final qTarget = escapeShellSingleQuote(targetPath);
+      final shellCmd = 'chown root:admin $qTarget && chmod 4755 $qTarget';
+      final appleScript =
+          'do shell script "${escapeAppleScriptDoubleQuote(shellCmd)}" '
+          'with administrator privileges '
+          'with prompt "「你追我呀 Proxy」需要管理员权限为 sing-box 内核授权，以开启 macOS TUN 虚拟网卡模式。"';
+
+      final authRes = await Process.run('osascript', ['-e', appleScript]);
+      if (authRes.exitCode != 0) {
+        final err = authRes.stderr.toString().toLowerCase();
+        if (err.contains('user canceled') || err.contains('-128')) {
+          return (binaryPath: null, errorMessage: '已取消管理员授权，将继续使用系统代理模式');
+        }
+        return (
+          binaryPath: null,
+          errorMessage: '管理员授权失败: ${authRes.stderr.toString().trim()}',
+        );
+      }
+
+      if (await _hasMacOsTunPrivilege(targetPath)) {
+        return (binaryPath: targetPath, errorMessage: null);
+      }
+      return (binaryPath: null, errorMessage: '授权未生效，请切换为「系统代理模式」或重试');
+    } catch (e) {
+      return (binaryPath: null, errorMessage: '准备 macOS TUN 授权内核失败: $e');
     }
   }
 
@@ -274,13 +364,25 @@ class CoreEngineBridge {
     final configPath = p.join(supportDir.path, 'active_singbox_config.json');
     await File(configPath).writeAsString(configJson);
 
-    final binaryPath = await _locateDesktopSingBoxBinary(supportDir.path);
+    String? binaryPath = await _locateDesktopSingBoxBinary(supportDir.path);
     if (binaryPath == null) {
       return const EngineStartResult(
         success: false,
         runningRealCore: false,
-        message: '未找到 sing-box 内核文件，请确认 cores/sing-box.exe 存在',
+        message: '未找到 sing-box 内核文件，请确认 cores/sing-box 存在',
       );
+    }
+
+    if (Platform.isMacOS && inboundMode == InboundMode.tun) {
+      final prep = await _prepareMacOsTunBinary(binaryPath, supportDir.path);
+      if (prep.binaryPath == null) {
+        return EngineStartResult(
+          success: false,
+          runningRealCore: false,
+          message: prep.errorMessage ?? 'macOS TUN 授权失败',
+        );
+      }
+      binaryPath = prep.binaryPath!;
     }
 
     try {

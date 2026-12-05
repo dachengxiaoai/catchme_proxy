@@ -530,6 +530,23 @@ proxies:
         await blocker.close();
       }
     });
+
+    test('macOS TUN setuid 权限校验与 AppleScript 转义应正确解析', () {
+      expect(CoreEngineBridge.isMacOsStatRootSetuid('0 104755'), isTrue);
+      expect(CoreEngineBridge.isMacOsStatRootSetuid('0 104555'), isTrue);
+      expect(CoreEngineBridge.isMacOsStatRootSetuid('501 100755'), isFalse);
+      expect(CoreEngineBridge.isMacOsStatRootSetuid('0 100755'), isFalse);
+      expect(CoreEngineBridge.isMacOsStatRootSetuid('invalid'), isFalse);
+
+      expect(
+        CoreEngineBridge.escapeShellSingleQuote("/Users/a b/c'd/sing-box-tun"),
+        "'/Users/a b/c'\\''d/sing-box-tun'",
+      );
+      expect(
+        CoreEngineBridge.escapeAppleScriptDoubleQuote(r'chown "root" \test'),
+        r'chown \"root\" \\test',
+      );
+    });
   });
 
   group('ClashApiClient 实时延迟回退与叶子节点穿透测试', () {
