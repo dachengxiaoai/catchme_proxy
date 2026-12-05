@@ -31,7 +31,17 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Resolve App Version from Git Tag
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          if ($ver.StartsWith("v") -or $ver.StartsWith("V")) {
+            $ver = $ver.Substring(1)
+          } else {
+            $ver = "1.0.6"
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - run: flutter build windows --release --dart-define=APP_VERSION=$env:APP_VERSION
       - name: Bundle Official sing-box 1.12.22 Core & Offline SRS Rules
         shell: pwsh
         run: |
@@ -58,7 +68,16 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter build macos --release
+      - name: Resolve App Version from Git Tag
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [[ "$VER" == v* || "$VER" == V* ]]; then
+            VER="${VER:1}"
+          else
+            VER="1.0.6"
+          fi
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+      - run: flutter build macos --release --dart-define=APP_VERSION=$APP_VERSION
       - name: Package macOS App with sing-box Core
         run: |
           APP_DIR="build/macos/Build/Products/Release/catchme_proxy.app"
@@ -72,7 +91,7 @@ jobs:
           curl -L -o "$APP_DIR/Contents/MacOS/cores/rules/geosite-category-ads-all.srs" "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs"
           cd build/macos/Build/Products/Release
           zip -r "$GITHUB_WORKSPACE/CatchMeProxy-macOS.zip" catchme_proxy.app
-      - run: flutter build ios --release --no-codesign
+      - run: flutter build ios --release --no-codesign --dart-define=APP_VERSION=$APP_VERSION
       - name: Package Unsigned iOS IPA (for AltStore / TrollStore / Sideloadly)
         run: |
           mkdir -p Payload
@@ -100,6 +119,32 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
+      - name: Resolve App Version from Git Tag
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [[ "$VER" == v* || "$VER" == V* ]]; then
+            VER="${VER:1}"
+          else
+            VER="1.0.6"
+          fi
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+      - name: Configure Optional Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+            echo "ANDROID_KEYSTORE_PATH=$PWD/android/app/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured fixed release keystore for in-place APK upgrades."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; falling back to debug keystore."
+          fi
       - name: Bundle Android Cores (hev-socks5-tunnel, libsingbox.so & Offline SRS Rules)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -142,7 +187,7 @@ jobs:
 
           echo "=== 4. Verifying bundled Android artifacts ==="
           ls -lh android/app/libs/*.jar android/app/src/main/jniLibs/*/*.so assets/rules/*.srs
-      - run: flutter build apk --release --split-per-abi
+      - run: flutter build apk --release --split-per-abi --build-name=$APP_VERSION --dart-define=APP_VERSION=$APP_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: CatchMeProxy-Android-APK
@@ -153,12 +198,126 @@ jobs:
     needs: [build-windows, build-macos-and-ios, build-android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
-      - name: Create GitHub Release with All 4 Platform Packages
+      - name: Generate latest.json Update Manifest
+        env:
+          PUBLIC_RELEASE_REPO: ${{ vars.PUBLIC_RELEASE_REPO || 'dachengxiaoai/catchme_proxy_releases' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import glob
+          import hashlib
+          import json
+          import os
+          import subprocess
+
+          tag = os.environ["TAG"]
+          version = tag[1:] if tag.lower().startswith("v") else tag
+          repo = os.environ["PUBLIC_RELEASE_REPO"]
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+
+          try:
+              prev_tag = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  stderr=subprocess.DEVNULL,
+                  text=True,
+              ).strip()
+              log_range = f"{prev_tag}..{tag}"
+          except Exception:
+              log_range = f"{tag}~10..{tag}"
+
+          try:
+              notes = subprocess.check_output(
+                  ["git", "log", log_range, "--pretty=format:- %s"],
+                  stderr=subprocess.DEVNULL,
+                  text=True,
+              ).strip()
+          except Exception:
+              notes = ""
+          if not notes:
+              notes = f"- 发布 {tag} 版本更新，优化连接稳定性与全平台体验"
+
+          platforms = {}
+          for path in sorted(glob.glob("release-artifacts/**/*", recursive=True)):
+              if not os.path.isfile(path):
+                  continue
+              name = os.path.basename(path)
+              lower = name.lower()
+              key = None
+              if lower.endswith(".zip") and "windows" in lower:
+                  key = "windows"
+              elif lower.endswith(".zip") and "macos" in lower:
+                  key = "macos"
+              elif lower.endswith(".apk") and "arm64-v8a" in lower:
+                  key = "android_arm64"
+              elif lower.endswith(".apk") and "armeabi-v7a" in lower:
+                  key = "android_arm32"
+              elif lower.endswith(".apk") and "x86_64" in lower:
+                  key = "android_x86_64"
+              elif lower.endswith(".ipa"):
+                  key = "ios"
+
+              if not key:
+                  continue
+
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              platforms[key] = {
+                  "fileName": name,
+                  "url": f"{base_dl}/{name}",
+                  "sha256": h.hexdigest(),
+                  "size": os.path.getsize(path),
+              }
+
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "forceUpdate": False,
+              "notes": notes,
+              "releasePageUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+              "platforms": platforms,
+          }
+          with open("release-artifacts/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print("Generated latest.json:", json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+      - name: Create GitHub Release with All 4 Platform Packages (Private Repo)
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             release-artifacts/**/*
+      - name: Publish Release to Public Update Repo (Scheme A)
+        env:
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          PUBLIC_RELEASE_REPO: ${{ vars.PUBLIC_RELEASE_REPO || 'dachengxiaoai/catchme_proxy_releases' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "${PUBLIC_RELEASE_TOKEN:-}" ]; then
+            echo "::warning::PUBLIC_RELEASE_TOKEN secret is not set; skipping publish to $PUBLIC_RELEASE_REPO"
+            exit 0
+          fi
+          export GH_TOKEN="$PUBLIC_RELEASE_TOKEN"
+          mapfile -t ASSETS < <(find release-artifacts -type f | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found!"
+            exit 1
+          fi
+          NOTES=$(python3 -c 'import json; print(json.load(open("release-artifacts/latest.json"))["notes"])')
+          if gh release view "$TAG" --repo "$PUBLIC_RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$PUBLIC_RELEASE_REPO" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --repo "$PUBLIC_RELEASE_REPO" \
+              --title "CatchMe Proxy $TAG" \
+              --notes "$NOTES"
+          fi

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/models/proxy_models.dart';
 import '../core/state/app_controller.dart';
+import '../core/updater/app_updater.dart';
 import '../features/commercial_v2/store_v2_page.dart';
 import '../features/connections/connections_page.dart';
 import '../features/dashboard/dashboard_page.dart';
@@ -10,6 +11,7 @@ import '../features/profiles/import_modal_sheet.dart';
 import '../features/profiles/profiles_page.dart';
 import '../features/proxies/proxies_page.dart';
 import '../features/rules_settings/settings_page.dart';
+import '../features/updater/update_dialog.dart';
 import 'theme/skin_tokens.dart';
 
 /// 四端自适应旗舰应用外壳：
@@ -26,6 +28,7 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
   static const MethodChannel _windowChannel = MethodChannel('com.catchme.proxy/window');
   int _activeIndex = 0;
   bool _closeDialogShowing = false;
+  bool _updateDialogShownOnLaunch = false;
 
   @override
   void initState() {
@@ -37,6 +40,27 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
         await _performFullExit();
       }
     });
+    Future.delayed(const Duration(seconds: 3), _runAutoUpdateCheck);
+  }
+
+  Future<void> _runAutoUpdateCheck() async {
+    if (!mounted || _updateDialogShownOnLaunch) return;
+    final state = ref.read(appControllerProvider);
+    if (!state.autoCheckUpdate) return;
+    final res = await ref.read(appControllerProvider.notifier).checkForUpdates(silent: true);
+    if (!mounted || !res.hasUpdate || res.manifest == null) return;
+    final latestState = ref.read(appControllerProvider);
+    final manifest = res.manifest!;
+    if (!manifest.forceUpdate && manifest.version == latestState.skippedUpdateVersion) {
+      return;
+    }
+    _updateDialogShownOnLaunch = true;
+    await UpdateDialog.show(
+      context,
+      palette: SkinPalette.of(latestState.skin),
+      checkResult: res,
+      onShowToast: _showToast,
+    );
   }
 
   Future<void> _performFullExit() async {
@@ -269,7 +293,7 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                       ),
                                     ),
                                     Text(
-                                      'sing-box 全协议内核',
+                                      'sing-box 全协议内核 · v${AppVersionInfo.currentVersion}',
                                       style: TextStyle(fontSize: 11, color: palette.textMuted),
                                     ),
                                   ],
@@ -302,14 +326,25 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                           color: selected ? Colors.white : palette.textMuted,
                                         ),
                                         const SizedBox(width: 12),
-                                        Text(
-                                          item.$2,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                            color: selected ? Colors.white : palette.textMuted,
+                                        Expanded(
+                                          child: Text(
+                                            item.$2,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                              color: selected ? Colors.white : palette.textMuted,
+                                            ),
                                           ),
                                         ),
+                                        if (i == 4 && appState.availableUpdate?.hasUpdate == true)
+                                          Container(
+                                            width: 8,
+                                            height: 8,
+                                            decoration: BoxDecoration(
+                                              color: selected ? Colors.white : palette.accentPrimary,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
                                       ],
                                     ),
                                   ),
@@ -507,10 +542,28 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
-                                      item.$1,
-                                      size: 19,
-                                      color: selected ? Colors.white : palette.textMuted,
+                                    Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        Icon(
+                                          item.$1,
+                                          size: 19,
+                                          color: selected ? Colors.white : palette.textMuted,
+                                        ),
+                                        if (i == 4 && appState.availableUpdate?.hasUpdate == true)
+                                          Positioned(
+                                            right: -3,
+                                            top: -2,
+                                            child: Container(
+                                              width: 7,
+                                              height: 7,
+                                              decoration: BoxDecoration(
+                                                color: selected ? Colors.white : palette.accentPrimary,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                     const SizedBox(height: 2),
                                     Text(

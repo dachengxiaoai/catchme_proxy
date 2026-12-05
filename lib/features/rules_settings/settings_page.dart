@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/skin_tokens.dart';
 import '../../core/models/proxy_models.dart';
 import '../../core/state/app_controller.dart';
+import '../../core/updater/app_updater.dart';
+import '../updater/update_dialog.dart';
 
 class SettingsPage extends ConsumerWidget {
   final SkinPalette palette;
@@ -60,6 +62,148 @@ class SettingsPage extends ConsumerWidget {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 16),
+        GlassCard(
+          palette: palette,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '应用版本与自动更新 · v${AppVersionInfo.currentVersion}',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            if (appState.availableUpdate?.hasUpdate == true) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  gradient: palette.brandGradient,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '发现新版 v${appState.availableUpdate!.manifest?.version ?? ''}',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '公开更新源：${AppVersionInfo.defaultReleaseRepo}（支持安装包校验与一键升级）',
+                          style: TextStyle(fontSize: 12, color: palette.textMuted),
+                        ),
+                      ],
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: palette.brandGradient,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: ElevatedButton.icon(
+                        onPressed: appState.checkingUpdate
+                            ? null
+                            : () async {
+                                final existing = appState.availableUpdate;
+                                if (existing != null && existing.hasUpdate) {
+                                  if (context.mounted) {
+                                    await UpdateDialog.show(
+                                      context,
+                                      palette: palette,
+                                      checkResult: existing,
+                                      onShowToast: onShowToast,
+                                    );
+                                  }
+                                  return;
+                                }
+                                final res = await ctrl.checkForUpdates();
+                                if (!context.mounted) return;
+                                if (res.hasUpdate && res.manifest != null) {
+                                  await UpdateDialog.show(
+                                    context,
+                                    palette: palette,
+                                    checkResult: res,
+                                    onShowToast: onShowToast,
+                                  );
+                                } else if (res.error != null) {
+                                  onShowToast('检查更新失败：${res.error}');
+                                } else {
+                                  onShowToast('当前已是最新版本 (v${res.currentVersion})');
+                                }
+                              },
+                        icon: appState.checkingUpdate
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                ),
+                              )
+                            : Icon(
+                                appState.availableUpdate?.hasUpdate == true
+                                    ? Icons.system_update_rounded
+                                    : Icons.refresh_rounded,
+                                size: 16,
+                                color: Colors.white,
+                              ),
+                        label: Text(
+                          appState.checkingUpdate
+                              ? '检查中...'
+                              : (appState.availableUpdate?.hasUpdate == true ? '查看新版本' : '检查更新'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          disabledBackgroundColor: Colors.transparent,
+                          shadowColor: Colors.transparent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              _SettingSwitchRow(
+                palette: palette,
+                title: '启动时自动检查更新',
+                subtitle: '应用启动后静默检索是否有新版本，发现更新时自动弹出更新提示',
+                value: appState.autoCheckUpdate,
+                onChanged: (v) {
+                  ctrl.updateAutoCheckUpdate(v);
+                  onShowToast(v ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+                },
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
         GlassCard(

@@ -2,8 +2,11 @@ package com.catchme.proxy
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -35,6 +38,33 @@ class MainActivity : FlutterActivity() {
                     }
                     "prepareRules" -> {
                         result.success(extractBundledSrsRules())
+                    }
+                    "getDeviceAbi" -> {
+                        result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a")
+                    }
+                    "installApk" -> {
+                        val filePath = call.argument<String>("filePath")
+                        if (filePath.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "APK 路径为空", null)
+                        } else {
+                            handleInstallApk(filePath, result)
+                        }
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
                     }
                     "pickQrImage" -> {
                         pendingImageResult = result
@@ -78,6 +108,45 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun handleInstallApk(filePath: String, result: MethodChannel.Result) {
+        val apkFile = File(filePath)
+        if (!apkFile.exists()) {
+            result.error("FILE_NOT_FOUND", "安装包文件不存在: $filePath", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            try {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+                result.success("NEED_PERMISSION")
+            } catch (e: Exception) {
+                result.error("PERM_ERROR", e.message, null)
+            }
+            return
+        }
+        try {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            result.success("STARTED")
+        } catch (e: Exception) {
+            result.error("INSTALL_ERROR", e.message, null)
+        }
     }
 
     private fun extractBundledSrsRules(): String {

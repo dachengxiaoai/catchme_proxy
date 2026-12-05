@@ -26,6 +26,17 @@ import NetworkExtension
                     self.startPacketTunnel(configJson: configJson, result: result)
                 case "stopVpn":
                     self.stopPacketTunnel(result: result)
+                case "openUrl":
+                    let args = call.arguments as? [String: Any]
+                    if let urlString = args?["url"] as? String, let url = URL(string: urlString) {
+                        DispatchQueue.main.async {
+                            UIApplication.shared.open(url, options: [:]) { success in
+                                result(success)
+                            }
+                        }
+                    } else {
+                        result(false)
+                    }
                 default:
                     result(FlutterMethodNotImplemented)
                 }

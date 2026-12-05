@@ -10,6 +10,7 @@ import '../engine/core_engine_bridge.dart';
 import '../models/proxy_models.dart';
 import '../parser/unified_profile_parser.dart';
 import '../storage/app_file_helper.dart';
+import '../updater/app_updater.dart';
 
 /// 全局应用不可变状态快照
 class ProxyAppState {
@@ -48,6 +49,10 @@ class ProxyAppState {
   final List<ProxyChain> chains;
   final Map<String, int> chainLatency;
   final String? statusBannerMessage;
+  final bool autoCheckUpdate;
+  final String skippedUpdateVersion;
+  final bool checkingUpdate;
+  final UpdateCheckResult? availableUpdate;
 
   const ProxyAppState({
     this.skin = AppSkin.aurora,
@@ -84,6 +89,10 @@ class ProxyAppState {
     this.chains = const [],
     this.chainLatency = const {},
     this.statusBannerMessage,
+    this.autoCheckUpdate = true,
+    this.skippedUpdateVersion = '',
+    this.checkingUpdate = false,
+    this.availableUpdate,
   });
 
   ProxyChain? get activeChain => chains.where((c) => c.id == selectedNodeId).firstOrNull;
@@ -137,6 +146,11 @@ class ProxyAppState {
     List<ProxyChain>? chains,
     Map<String, int>? chainLatency,
     String? statusBannerMessage,
+    bool? autoCheckUpdate,
+    String? skippedUpdateVersion,
+    bool? checkingUpdate,
+    UpdateCheckResult? availableUpdate,
+    bool clearAvailableUpdate = false,
   }) {
     return ProxyAppState(
       skin: skin ?? this.skin,
@@ -172,6 +186,10 @@ class ProxyAppState {
       chains: chains ?? this.chains,
       chainLatency: chainLatency ?? this.chainLatency,
       statusBannerMessage: statusBannerMessage,
+      autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
+      skippedUpdateVersion: skippedUpdateVersion ?? this.skippedUpdateVersion,
+      checkingUpdate: checkingUpdate ?? this.checkingUpdate,
+      availableUpdate: clearAvailableUpdate ? null : (availableUpdate ?? this.availableUpdate),
     );
   }
 }
@@ -253,6 +271,12 @@ class AppController extends Notifier<ProxyAppState> {
       final map = await AppFileHelper.readPersistedState();
       if (map == null) return;
       final skinStr = map['skin'] as String?;
+      final autoCheckUpdate = map['auto_check_update'] is bool ? map['auto_check_update'] as bool : true;
+      final skippedUpdateVersion = (map['skipped_update_version'] ?? '').toString();
+      state = state.copyWith(
+        autoCheckUpdate: autoCheckUpdate,
+        skippedUpdateVersion: skippedUpdateVersion,
+      );
       final savedNodesRaw = map['saved_nodes'] as List<dynamic>?;
       final savedProfilesRaw = map['saved_profiles'] as List<dynamic>?;
       final savedChainsRaw = map['saved_chains'] as List<dynamic>?;
@@ -344,6 +368,8 @@ class AppController extends Notifier<ProxyAppState> {
   Future<void> _persistState() async {
     await AppFileHelper.writePersistedState({
       'skin': state.skin.name,
+      'auto_check_update': state.autoCheckUpdate,
+      'skipped_update_version': state.skippedUpdateVersion,
       'saved_nodes': state.nodes.map((n) => n.toJson()).toList(),
       'saved_profiles': state.profiles.map((p) => p.toJson()).toList(),
       'saved_chains': state.chains.map((c) => c.toJson()).toList(),
@@ -1162,6 +1188,45 @@ class AppController extends Notifier<ProxyAppState> {
 
   void updatePerAppProxyMode(PerAppProxyMode mode) {
     state = state.copyWith(perAppProxyMode: mode);
+  }
+
+  void updateAutoCheckUpdate(bool enabled) {
+    state = state.copyWith(autoCheckUpdate: enabled);
+    _persistState();
+  }
+
+  void skipUpdateVersion(String version) {
+    state = state.copyWith(skippedUpdateVersion: version);
+    _persistState();
+  }
+
+  Future<UpdateCheckResult> checkForUpdates({bool silent = false}) async {
+    if (state.checkingUpdate) {
+      return state.availableUpdate ??
+          const UpdateCheckResult(
+            hasUpdate: false,
+            currentVersion: AppVersionInfo.currentVersion,
+            platformKey: 'unknown',
+          );
+    }
+    state = state.copyWith(checkingUpdate: true);
+    try {
+      final result = await AppUpdater.checkForUpdate();
+      state = state.copyWith(
+        checkingUpdate: false,
+        availableUpdate: result.hasUpdate ? result : null,
+        clearAvailableUpdate: !result.hasUpdate && result.error == null,
+      );
+      return result;
+    } catch (e) {
+      state = state.copyWith(checkingUpdate: false);
+      return UpdateCheckResult(
+        hasUpdate: false,
+        currentVersion: AppVersionInfo.currentVersion,
+        platformKey: 'unknown',
+        error: e.toString(),
+      );
+    }
   }
 
   String previewCompiledSingBoxJson() {

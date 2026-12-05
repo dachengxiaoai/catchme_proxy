@@ -1,0 +1,678 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import '../storage/app_file_helper.dart';
+
+/// 应用版本与公开更新源配置（方案 A：源码留在私有仓库，安装包与 latest.json 托管在公开仓库）
+class AppVersionInfo {
+  static const String currentVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '1.0.6',
+  );
+
+  static const String defaultReleaseRepo = String.fromEnvironment(
+    'UPDATE_REPO',
+    defaultValue: 'dachengxiaoai/catchme_proxy_releases',
+  );
+
+  static String get defaultManifestUrl =>
+      'https://github.com/$defaultReleaseRepo/releases/latest/download/latest.json';
+
+  static String get defaultReleasesApiUrl =>
+      'https://api.github.com/repos/$defaultReleaseRepo/releases/latest';
+
+  static String get defaultReleasesPageUrl =>
+      'https://github.com/$defaultReleaseRepo/releases/latest';
+}
+
+class PlatformAsset {
+  final String url;
+  final String sha256;
+  final int size;
+  final String fileName;
+
+  const PlatformAsset({
+    required this.url,
+    this.sha256 = '',
+    this.size = 0,
+    required this.fileName,
+  });
+
+  factory PlatformAsset.fromJson(Map<String, dynamic> json) {
+    final url = (json['url'] ?? '').toString().trim();
+    final rawName = (json['fileName'] ?? json['name'] ?? '').toString().trim();
+    final derivedName = rawName.isNotEmpty
+        ? rawName
+        : (Uri.tryParse(url)?.pathSegments.lastOrNull ?? 'update_package');
+    return PlatformAsset(
+      url: url,
+      sha256: (json['sha256'] ?? '').toString().trim().toLowerCase(),
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      fileName: derivedName,
+    );
+  }
+}
+
+class UpdateManifest {
+  final String version;
+  final String tag;
+  final String publishedAt;
+  final bool forceUpdate;
+  final String notes;
+  final String releasePageUrl;
+  final Map<String, PlatformAsset> platforms;
+
+  const UpdateManifest({
+    required this.version,
+    required this.tag,
+    this.publishedAt = '',
+    this.forceUpdate = false,
+    this.notes = '',
+    required this.releasePageUrl,
+    this.platforms = const {},
+  });
+
+  factory UpdateManifest.fromManifestJson(Map<String, dynamic> json) {
+    final rawPlatforms = json['platforms'] as Map<String, dynamic>? ?? const {};
+    final parsedPlatforms = <String, PlatformAsset>{};
+    for (final entry in rawPlatforms.entries) {
+      if (entry.value is Map<String, dynamic>) {
+        final asset = PlatformAsset.fromJson(entry.value as Map<String, dynamic>);
+        if (asset.url.isNotEmpty) {
+          parsedPlatforms[entry.key] = asset;
+        }
+      }
+    }
+    final rawVersion = (json['version'] ?? json['tag'] ?? '').toString().trim();
+    final cleanVersion = AppUpdater.normalizeVersion(rawVersion);
+    final rawTag = (json['tag'] ?? 'v$cleanVersion').toString().trim();
+    return UpdateManifest(
+      version: cleanVersion,
+      tag: rawTag,
+      publishedAt: (json['publishedAt'] ?? '').toString().trim(),
+      forceUpdate: json['forceUpdate'] == true,
+      notes: (json['notes'] ?? '').toString().trim(),
+      releasePageUrl: (json['releasePageUrl'] ?? AppVersionInfo.defaultReleasesPageUrl).toString().trim(),
+      platforms: parsedPlatforms,
+    );
+  }
+
+  /// 兼容无 latest.json 时的 GitHub Releases API 响应回退解析
+  factory UpdateManifest.fromGithubReleaseJson(Map<String, dynamic> json) {
+    final rawTag = (json['tag_name'] ?? '').toString().trim();
+    final cleanVersion = AppUpdater.normalizeVersion(rawTag);
+    final assetsRaw = json['assets'] as List<dynamic>? ?? const [];
+    final parsedPlatforms = <String, PlatformAsset>{};
+
+    for (final item in assetsRaw) {
+      if (item is! Map<String, dynamic>) continue;
+      final name = (item['name'] ?? '').toString().trim();
+      final lower = name.toLowerCase();
+      final url = (item['browser_download_url'] ?? '').toString().trim();
+      if (name.isEmpty || url.isEmpty) continue;
+
+      final digestRaw = (item['digest'] ?? '').toString().trim().toLowerCase();
+      final sha256Value = digestRaw.startsWith('sha256:') ? digestRaw.substring(7) : digestRaw;
+      final asset = PlatformAsset(
+        url: url,
+        sha256: sha256Value,
+        size: (item['size'] as num?)?.toInt() ?? 0,
+        fileName: name,
+      );
+
+      if (lower.endsWith('.zip') && lower.contains('windows')) {
+        parsedPlatforms['windows'] = asset;
+      } else if (lower.endsWith('.zip') && lower.contains('macos')) {
+        parsedPlatforms['macos'] = asset;
+      } else if (lower.endsWith('.apk') && lower.contains('arm64-v8a')) {
+        parsedPlatforms['android_arm64'] = asset;
+      } else if (lower.endsWith('.apk') && lower.contains('armeabi-v7a')) {
+        parsedPlatforms['android_arm32'] = asset;
+      } else if (lower.endsWith('.apk') && lower.contains('x86_64')) {
+        parsedPlatforms['android_x86_64'] = asset;
+      } else if (lower.endsWith('.apk') && !parsedPlatforms.containsKey('android')) {
+        parsedPlatforms['android'] = asset;
+      } else if (lower.endsWith('.ipa')) {
+        parsedPlatforms['ios'] = asset;
+      }
+    }
+
+    return UpdateManifest(
+      version: cleanVersion,
+      tag: rawTag.isNotEmpty ? rawTag : 'v$cleanVersion',
+      publishedAt: (json['published_at'] ?? '').toString().trim(),
+      forceUpdate: false,
+      notes: (json['body'] ?? '').toString().trim(),
+      releasePageUrl: (json['html_url'] ?? AppVersionInfo.defaultReleasesPageUrl).toString().trim(),
+      platforms: parsedPlatforms,
+    );
+  }
+
+  PlatformAsset? assetForPlatform(String platformKey) {
+    final direct = platforms[platformKey];
+    if (direct != null) return direct;
+    if (platformKey.startsWith('android')) {
+      return platforms['android_arm64'] ?? platforms['android'];
+    }
+    return null;
+  }
+}
+
+class UpdateCheckResult {
+  final bool hasUpdate;
+  final String currentVersion;
+  final UpdateManifest? manifest;
+  final PlatformAsset? platformAsset;
+  final String platformKey;
+  final String? error;
+
+  const UpdateCheckResult({
+    required this.hasUpdate,
+    required this.currentVersion,
+    this.manifest,
+    this.platformAsset,
+    required this.platformKey,
+    this.error,
+  });
+}
+
+class UpdateCancelToken {
+  bool cancelled = false;
+
+  void cancel() {
+    cancelled = true;
+  }
+}
+
+class UpdateInstallOutcome {
+  final bool launched;
+  final bool needsAndroidInstallPermission;
+  final String message;
+
+  const UpdateInstallOutcome({
+    required this.launched,
+    this.needsAndroidInstallPermission = false,
+    required this.message,
+  });
+}
+
+class _DigestAccumulator implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) {
+    value = data;
+  }
+
+  @override
+  void close() {}
+}
+
+class AppUpdater {
+  static const MethodChannel _nativeChannel = MethodChannel('com.catchme.proxy/vpn');
+  static const MethodChannel _windowChannel = MethodChannel('com.catchme.proxy/window');
+
+  /// 去除版本号前缀 `v`/`V` 及 `+build` 构建号
+  static String normalizeVersion(String raw) {
+    var v = raw.trim();
+    if (v.startsWith('v') || v.startsWith('V')) {
+      v = v.substring(1);
+    }
+    final plusIdx = v.indexOf('+');
+    if (plusIdx != -1) {
+      v = v.substring(0, plusIdx);
+    }
+    return v.trim();
+  }
+
+  /// Semver 比较：a > b 返回 1，a < b 返回 -1，相等返回 0
+  static int compareVersions(String a, String b) {
+    final normA = normalizeVersion(a);
+    final normB = normalizeVersion(b);
+    if (normA == normB) return 0;
+
+    final splitA = normA.split('-');
+    final splitB = normB.split('-');
+    final coreA = splitA.first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final coreB = splitB.first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+
+    final maxLen = coreA.length > coreB.length ? coreA.length : coreB.length;
+    for (var i = 0; i < maxLen; i++) {
+      final numA = i < coreA.length ? coreA[i] : 0;
+      final numB = i < coreB.length ? coreB[i] : 0;
+      if (numA != numB) return numA > numB ? 1 : -1;
+    }
+
+    final preA = splitA.length > 1 ? splitA.sublist(1).join('-') : '';
+    final preB = splitB.length > 1 ? splitB.sublist(1).join('-') : '';
+    if (preA.isEmpty && preB.isNotEmpty) return 1;
+    if (preA.isNotEmpty && preB.isEmpty) return -1;
+    if (preA != preB) return preA.compareTo(preB) > 0 ? 1 : -1;
+    return 0;
+  }
+
+  static bool isNewerVersion(String remote, String current) =>
+      compareVersions(remote, current) > 0;
+
+  static String mapAndroidAbiToPlatformKey(String? abi) {
+    final normalized = (abi ?? '').trim().toLowerCase();
+    if (normalized == 'armeabi-v7a' || normalized == 'armeabi') {
+      return 'android_arm32';
+    }
+    if (normalized == 'x86_64' || normalized == 'amd64') {
+      return 'android_x86_64';
+    }
+    return 'android_arm64';
+  }
+
+  static Future<String> detectCurrentPlatformKey() async {
+    if (Platform.isWindows) return 'windows';
+    if (Platform.isMacOS) return 'macos';
+    if (Platform.isIOS) return 'ios';
+    if (Platform.isAndroid) {
+      try {
+        final abi = await _nativeChannel.invokeMethod<String>('getDeviceAbi');
+        return mapAndroidAbiToPlatformKey(abi);
+      } catch (_) {
+        return 'android_arm64';
+      }
+    }
+    return 'unknown';
+  }
+
+  static Future<UpdateCheckResult> checkForUpdate({
+    String? manifestUrl,
+    http.Client? client,
+  }) async {
+    final ownClient = client == null;
+    final httpClient = client ?? http.Client();
+    final targetManifestUrl = manifestUrl ?? AppVersionInfo.defaultManifestUrl;
+    final platformKey = await detectCurrentPlatformKey();
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      'User-Agent': 'CatchMeProxy/${AppVersionInfo.currentVersion}',
+    };
+
+    try {
+      UpdateManifest? manifest;
+      String? lastError;
+
+      try {
+        final res = await httpClient
+            .get(Uri.parse(targetManifestUrl), headers: headers)
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+          if (decoded is Map<String, dynamic>) {
+            manifest = UpdateManifest.fromManifestJson(decoded);
+          }
+        } else {
+          lastError = 'HTTP ${res.statusCode}';
+        }
+      } catch (e) {
+        lastError = e.toString();
+      }
+
+      if (manifest == null && manifestUrl == null) {
+        try {
+          final apiRes = await httpClient
+              .get(Uri.parse(AppVersionInfo.defaultReleasesApiUrl), headers: headers)
+              .timeout(const Duration(seconds: 12));
+          if (apiRes.statusCode == 200) {
+            final decoded = jsonDecode(utf8.decode(apiRes.bodyBytes));
+            if (decoded is Map<String, dynamic>) {
+              manifest = UpdateManifest.fromGithubReleaseJson(decoded);
+            }
+          } else {
+            lastError = 'GitHub Releases API HTTP ${apiRes.statusCode}';
+          }
+        } catch (e) {
+          lastError = e.toString();
+        }
+      }
+
+      if (manifest == null || manifest.version.isEmpty) {
+        return UpdateCheckResult(
+          hasUpdate: false,
+          currentVersion: AppVersionInfo.currentVersion,
+          platformKey: platformKey,
+          error: lastError ?? '暂未获取到有效版本清单，请确认更新源仓库已发布版本',
+        );
+      }
+
+      final hasUpdate = isNewerVersion(manifest.version, AppVersionInfo.currentVersion);
+      return UpdateCheckResult(
+        hasUpdate: hasUpdate,
+        currentVersion: AppVersionInfo.currentVersion,
+        manifest: manifest,
+        platformAsset: manifest.assetForPlatform(platformKey),
+        platformKey: platformKey,
+      );
+    } finally {
+      if (ownClient) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<Directory> _resolveDownloadDirectory() async {
+    if (Platform.isAndroid) {
+      final supportDir = await AppFileHelper.getAppSupportDir();
+      final dir = Directory(p.join(supportDir.path, 'updates'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      return dir;
+    }
+    final dir = Directory(p.join(Directory.systemTemp.path, 'catchme_proxy_update'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  static Future<File> downloadUpdatePackage({
+    required PlatformAsset asset,
+    void Function(int received, int total)? onProgress,
+    UpdateCancelToken? cancelToken,
+    http.Client? client,
+  }) async {
+    final ownClient = client == null;
+    final httpClient = client ?? http.Client();
+    final downloadDir = await _resolveDownloadDirectory();
+    final finalFile = File(p.join(downloadDir.path, asset.fileName));
+    final partFile = File('${finalFile.path}.part');
+
+    if (await partFile.exists()) {
+      await partFile.delete();
+    }
+
+    IOSink? fileSink;
+    try {
+      final req = http.Request('GET', Uri.parse(asset.url))
+        ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}';
+      final streamed = await httpClient.send(req).timeout(const Duration(seconds: 25));
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        throw HttpException('下载安装包失败: HTTP ${streamed.statusCode}');
+      }
+
+      final totalBytes = streamed.contentLength ?? asset.size;
+      fileSink = partFile.openWrite();
+      final digestOutput = _DigestAccumulator();
+      final hashSink = sha256.startChunkedConversion(digestOutput);
+
+      var receivedBytes = 0;
+      var lastEmitMs = 0;
+
+      await for (final chunk in streamed.stream) {
+        if (cancelToken?.cancelled == true) {
+          throw StateError('已取消下载');
+        }
+        fileSink.add(chunk);
+        hashSink.add(chunk);
+        receivedBytes += chunk.length;
+
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastEmitMs >= 80 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+          lastEmitMs = nowMs;
+          onProgress?.call(receivedBytes, totalBytes);
+        }
+      }
+
+      hashSink.close();
+      await fileSink.flush();
+      await fileSink.close();
+      fileSink = null;
+
+      onProgress?.call(receivedBytes, totalBytes > 0 ? totalBytes : receivedBytes);
+
+      final actualSha256 = digestOutput.value?.toString().toLowerCase() ?? '';
+      if (asset.sha256.isNotEmpty && actualSha256 != asset.sha256.toLowerCase()) {
+        if (await partFile.exists()) await partFile.delete();
+        throw StateError('安装包 SHA-256 校验未通过，文件可能损坏或被篡改');
+      }
+
+      if (await finalFile.exists()) {
+        await finalFile.delete();
+      }
+      return await partFile.rename(finalFile.path);
+    } catch (_) {
+      try {
+        await fileSink?.close();
+      } catch (_) {}
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (ownClient) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<UpdateInstallOutcome> installUpdate({
+    required File packageFile,
+    required Future<void> Function() onBeforeAppExit,
+  }) async {
+    if (Platform.isWindows) {
+      return _installWindowsZip(packageFile: packageFile, onBeforeAppExit: onBeforeAppExit);
+    }
+    if (Platform.isMacOS) {
+      return _installMacOsZip(packageFile: packageFile, onBeforeAppExit: onBeforeAppExit);
+    }
+    if (Platform.isAndroid) {
+      try {
+        final status = await _nativeChannel.invokeMethod<String>('installApk', {
+          'filePath': packageFile.path,
+        });
+        if (status == 'NEED_PERMISSION') {
+          return const UpdateInstallOutcome(
+            launched: false,
+            needsAndroidInstallPermission: true,
+            message: '请在系统设置中允许「你追我呀」安装未知来源应用，授权后返回再次点击「安装更新」即可。',
+          );
+        }
+        if (status == 'STARTED') {
+          return const UpdateInstallOutcome(
+            launched: true,
+            message: '已拉起系统安装器，请按提示完成覆盖安装。',
+          );
+        }
+        return UpdateInstallOutcome(
+          launched: false,
+          message: '无法拉起安装程序 ($status)',
+        );
+      } catch (e) {
+        return UpdateInstallOutcome(
+          launched: false,
+          message: '拉起 APK 安装失败: $e',
+        );
+      }
+    }
+    return const UpdateInstallOutcome(
+      launched: false,
+      message: '当前平台不支持应用内自动安装，请前往发布页手动下载安装包。',
+    );
+  }
+
+  static Future<UpdateInstallOutcome> _installWindowsZip({
+    required File packageFile,
+    required Future<void> Function() onBeforeAppExit,
+  }) async {
+    final exePath = Platform.resolvedExecutable;
+    final appDir = File(exePath).parent.path;
+    final exeName = p.basename(exePath);
+    final updateDir = Directory(p.join(Directory.systemTemp.path, 'catchme_proxy_update'));
+    if (!await updateDir.exists()) await updateDir.create(recursive: true);
+
+    final scriptFile = File(p.join(updateDir.path, 'catchme_updater.ps1'));
+    final stageDir = p.join(updateDir.path, 'stage_${DateTime.now().millisecondsSinceEpoch}');
+
+    String psEscape(String val) => val.replaceAll("'", "''");
+
+    final scriptContent = '''
+\$ErrorActionPreference = 'Stop'
+\$targetPid = $pid
+\$zipPath = '${psEscape(packageFile.path)}'
+\$stageDir = '${psEscape(stageDir)}'
+\$appDir = '${psEscape(appDir)}'
+\$exeName = '${psEscape(exeName)}'
+
+for (\$i = 0; \$i -lt 30; \$i++) {
+  if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+if (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue) {
+  Stop-Process -Id \$targetPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}
+
+Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | Where-Object {
+  \$_.Path -and \$_.Path.StartsWith(\$appDir, [System.StringComparison]::OrdinalIgnoreCase)
+} | Stop-Process -Force -ErrorAction SilentlyContinue
+
+if (Test-Path -LiteralPath \$stageDir) {
+  Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+Expand-Archive -LiteralPath \$zipPath -DestinationPath \$stageDir -Force
+
+\$copySource = \$stageDir
+\$innerExe = Get-ChildItem -LiteralPath \$stageDir -Filter \$exeName -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if (\$innerExe) {
+  \$copySource = \$innerExe.DirectoryName
+}
+
+Copy-Item -Path (Join-Path \$copySource '*') -Destination \$appDir -Recurse -Force
+
+\$targetExe = Join-Path \$appDir \$exeName
+if (Test-Path -LiteralPath \$targetExe) {
+  Start-Process -FilePath \$targetExe -WorkingDirectory \$appDir
+}
+
+Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
+''';
+
+    // 写入带 UTF-8 BOM 的脚本，保证 Windows PowerShell 5.1 正确识别中文路径
+    final bytes = <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(scriptContent)];
+    await scriptFile.writeAsBytes(bytes, flush: true);
+
+    await onBeforeAppExit();
+
+    await Process.start(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile.path],
+      mode: ProcessStartMode.detached,
+    );
+
+    try {
+      await _windowChannel.invokeMethod('exitApp');
+    } catch (_) {
+      exit(0);
+    }
+
+    return const UpdateInstallOutcome(
+      launched: true,
+      message: '正在安装更新并重启应用...',
+    );
+  }
+
+  static Future<UpdateInstallOutcome> _installMacOsZip({
+    required File packageFile,
+    required Future<void> Function() onBeforeAppExit,
+  }) async {
+    var current = File(Platform.resolvedExecutable).parent;
+    String? appBundlePath;
+    for (var i = 0; i < 6; i++) {
+      if (current.path.toLowerCase().endsWith('.app')) {
+        appBundlePath = current.path;
+        break;
+      }
+      current = current.parent;
+    }
+
+    final stageDir = '/tmp/catchme_update_stage_${DateTime.now().millisecondsSinceEpoch}';
+    final scriptFile = File('/tmp/catchme_updater.sh');
+    String shEscape(String v) => "'${v.replaceAll("'", "'\\''")}'";
+
+    final targetApp = appBundlePath ?? '/Applications/catchme_proxy.app';
+    final parentDir = Directory(targetApp).parent.path;
+
+    final scriptContent = '''#!/bin/sh
+set -e
+TARGET_PID=$pid
+ZIP_PATH=${shEscape(packageFile.path)}
+STAGE_DIR=${shEscape(stageDir)}
+TARGET_APP=${shEscape(targetApp)}
+PARENT_DIR=${shEscape(parentDir)}
+
+i=0
+while [ \$i -lt 30 ]; do
+  if ! kill -0 "\$TARGET_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.5
+  i=\$((i + 1))
+done
+
+rm -rf "\$STAGE_DIR"
+mkdir -p "\$STAGE_DIR"
+ditto -xk "\$ZIP_PATH" "\$STAGE_DIR"
+
+NEW_APP=\$(find "\$STAGE_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)
+if [ -n "\$NEW_APP" ] && [ -w "\$PARENT_DIR" ]; then
+  rm -rf "\$TARGET_APP"
+  ditto "\$NEW_APP" "\$TARGET_APP"
+  xattr -dr com.apple.quarantine "\$TARGET_APP" 2>/dev/null || true
+  open "\$TARGET_APP"
+  rm -rf "\$STAGE_DIR" "\$ZIP_PATH"
+else
+  open "\$STAGE_DIR"
+fi
+''';
+
+    await scriptFile.writeAsString(scriptContent, flush: true);
+    await Process.run('chmod', ['+x', scriptFile.path]);
+
+    await onBeforeAppExit();
+
+    await Process.start(
+      '/bin/sh',
+      [scriptFile.path],
+      mode: ProcessStartMode.detached,
+    );
+    exit(0);
+  }
+
+  static Future<bool> openExternalUrl(String url) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', trimmed], runInShell: true);
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', [trimmed]);
+        return true;
+      }
+      if (Platform.isAndroid || Platform.isIOS) {
+        final ok = await _nativeChannel.invokeMethod<bool>('openUrl', {'url': trimmed});
+        return ok ?? true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '未知大小';
+    const mb = 1024 * 1024;
+    if (bytes >= mb) {
+      return '${(bytes / mb).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+}
