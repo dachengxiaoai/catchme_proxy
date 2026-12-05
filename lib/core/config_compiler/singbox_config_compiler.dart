@@ -318,11 +318,11 @@ class SingBoxConfigCompiler {
         if (!options.isMacOsPlatform) 'interface_name': options.isMobilePlatform ? 'tun0' : 'CatchMeTun',
         'address': [
           '172.19.0.1/30',
-          if (!options.iosLowMemoryMode) 'fdfe:dcba:9876::1/126',
+          if (!options.iosLowMemoryMode && !options.isMacOsPlatform) 'fdfe:dcba:9876::1/126',
         ],
         'mtu': options.iosLowMemoryMode ? 1400 : 1500,
         'auto_route': true,
-        'strict_route': true,
+        'strict_route': !options.isMacOsPlatform,
         'stack': options.iosLowMemoryMode ? 'gvisor' : 'mixed',
       });
     }
@@ -340,7 +340,19 @@ class SingBoxConfigCompiler {
     final List<Map<String, dynamic>> rules = [
       {'action': 'sniff'},
       {'protocol': 'dns', 'action': 'hijack-dns'},
-      {'ip_is_private': true, 'outbound': 'DIRECT'},
+      // 使用显式内网网段替代 ip_is_private，避免 Fake-IP (198.18.0.0/15, fc00::/18) 被误判为私网走 DIRECT
+      {
+        'ip_cidr': [
+          '10.0.0.0/8',
+          '127.0.0.0/8',
+          '169.254.0.0/16',
+          '172.16.0.0/12',
+          '192.168.0.0/16',
+          '::1/128',
+          'fe80::/10',
+        ],
+        'outbound': 'DIRECT',
+      },
       {'clash_mode': 'direct', 'outbound': 'DIRECT'},
       {'clash_mode': 'global', 'protocol': 'quic', 'action': 'reject'},
       {'clash_mode': 'global', 'outbound': 'PROXY'},

@@ -506,6 +506,16 @@ proxies:
       final tun = inbounds.firstWhere((i) => i['type'] == 'tun');
       expect(tun.containsKey('interface_name'), isFalse);
       expect(tun['mtu'], 1500);
+      expect(tun['strict_route'], isFalse);
+      expect(tun['address'], ['172.19.0.1/30']);
+
+      final route = cfg['route'] as Map<String, dynamic>;
+      final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
+      expect(rules.any((r) => r.containsKey('ip_is_private')), isFalse);
+      final lanRule = rules.firstWhere((r) => r.containsKey('ip_cidr') && r['outbound'] == 'DIRECT');
+      final cidrs = (lanRule['ip_cidr'] as List).cast<String>();
+      expect(cidrs.contains('192.168.0.0/16'), isTrue);
+      expect(cidrs.contains('198.18.0.0/15'), isFalse);
     });
   });
 
