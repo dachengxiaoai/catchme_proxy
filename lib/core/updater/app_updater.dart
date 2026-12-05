@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
 import '../storage/app_file_helper.dart';
 
@@ -284,12 +285,29 @@ class AppUpdater {
     return 'unknown';
   }
 
+  /// 创建支持优先走本机代理端口 (127.0.0.1:mixedPort) 的 HttpClient（解决 Dart 默认不读取 macOS 系统代理的问题）
+  static HttpClient _createDartHttpClient({
+    int? localProxyPort,
+    Duration timeout = const Duration(seconds: 45),
+  }) {
+    final io = HttpClient()..connectionTimeout = timeout;
+    if (localProxyPort != null && localProxyPort > 0) {
+      io.findProxy = (_) => 'PROXY 127.0.0.1:$localProxyPort; DIRECT';
+    }
+    return io;
+  }
+
   static Future<UpdateCheckResult> checkForUpdate({
     String? manifestUrl,
     http.Client? client,
+    int? localProxyPort,
   }) async {
     final ownClient = client == null;
-    final httpClient = client ?? http.Client();
+    final httpClient = client ??
+        IOClient(_createDartHttpClient(
+          localProxyPort: localProxyPort,
+          timeout: const Duration(seconds: 15),
+        ));
     final targetManifestUrl = manifestUrl ?? AppVersionInfo.defaultManifestUrl;
     final platformKey = await detectCurrentPlatformKey();
     final headers = <String, String>{
@@ -375,17 +393,21 @@ class AppUpdater {
   static Future<({Uri resolvedUri, int totalBytes, bool supportsRange})> _probeDownloadTarget(
     Uri uri, {
     required int fallbackSize,
+    int? localProxyPort,
   }) async {
-    final probeClient = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    final probeClient = _createDartHttpClient(
+      localProxyPort: localProxyPort,
+      timeout: const Duration(seconds: 30),
+    );
     try {
-      final req = await probeClient.getUrl(uri).timeout(const Duration(seconds: 15));
+      final req = await probeClient.getUrl(uri).timeout(const Duration(seconds: 30));
       req.headers.set(HttpHeaders.userAgentHeader, 'CatchMeProxy/${AppVersionInfo.currentVersion}');
       req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
       req.followRedirects = true;
       req.maxRedirects = 8;
 
-      final res = await req.close().timeout(const Duration(seconds: 15));
-      await res.drain<void>().timeout(const Duration(seconds: 5));
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      await res.drain<void>().timeout(const Duration(seconds: 10));
 
       var resolved = uri;
       for (final r in res.redirects) {
@@ -420,6 +442,7 @@ class AppUpdater {
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
     http.Client? client,
+    int? localProxyPort,
     int concurrency = 6,
     int minParallelBytes = 2 * 1024 * 1024,
   }) async {
@@ -433,7 +456,11 @@ class AppUpdater {
 
     final initialUri = Uri.parse(asset.url);
     final probe = (client == null && concurrency > 1)
-        ? await _probeDownloadTarget(initialUri, fallbackSize: asset.size)
+        ? await _probeDownloadTarget(
+            initialUri,
+            fallbackSize: asset.size,
+            localProxyPort: localProxyPort,
+          )
         : (resolvedUri: initialUri, totalBytes: asset.size, supportsRange: false);
 
     if (cancelToken?.cancelled == true) {
@@ -451,6 +478,7 @@ class AppUpdater {
         partFile: partFile,
         finalFile: finalFile,
         concurrency: concurrency,
+        localProxyPort: localProxyPort,
         onProgress: onProgress,
         cancelToken: cancelToken,
       );
@@ -461,6 +489,7 @@ class AppUpdater {
       targetUri: probe.resolvedUri,
       partFile: partFile,
       finalFile: finalFile,
+      localProxyPort: localProxyPort,
       onProgress: onProgress,
       cancelToken: cancelToken,
       client: client,
@@ -474,6 +503,7 @@ class AppUpdater {
     required File partFile,
     required File finalFile,
     required int concurrency,
+    int? localProxyPort,
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
   }) async {
@@ -515,13 +545,16 @@ class AppUpdater {
           await chunkFile.delete();
         }
 
-        final chunkClient = http.Client();
+        final chunkClient = IOClient(_createDartHttpClient(
+          localProxyPort: localProxyPort,
+          timeout: const Duration(seconds: 45),
+        ));
         IOSink? chunkSink;
         try {
           final req = http.Request('GET', resolvedUri)
             ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}'
             ..headers['Range'] = 'bytes=${range.start}-${range.end}';
-          final streamed = await chunkClient.send(req).timeout(const Duration(seconds: 25));
+          final streamed = await chunkClient.send(req).timeout(const Duration(seconds: 45));
           if (streamed.statusCode != 206 && streamed.statusCode != 200) {
             throw HttpException('分片下载失败: HTTP ${streamed.statusCode}');
           }
@@ -622,17 +655,22 @@ class AppUpdater {
     required Uri targetUri,
     required File partFile,
     required File finalFile,
+    int? localProxyPort,
     void Function(int received, int total)? onProgress,
     UpdateCancelToken? cancelToken,
     http.Client? client,
   }) async {
     final ownClient = client == null;
-    final httpClient = client ?? http.Client();
+    final httpClient = client ??
+        IOClient(_createDartHttpClient(
+          localProxyPort: localProxyPort,
+          timeout: const Duration(seconds: 45),
+        ));
     IOSink? fileSink;
     try {
       final req = http.Request('GET', targetUri)
         ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}';
-      final streamed = await httpClient.send(req).timeout(const Duration(seconds: 25));
+      final streamed = await httpClient.send(req).timeout(const Duration(seconds: 45));
       if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
         throw HttpException('下载安装包失败: HTTP ${streamed.statusCode}');
       }

@@ -83,9 +83,11 @@ class _UpdateDialogState extends ConsumerState<UpdateDialog> {
     });
 
     try {
+      final appState = ref.read(appControllerProvider);
       final file = await AppUpdater.downloadUpdatePackage(
         asset: asset,
         cancelToken: token,
+        localProxyPort: appState.connected ? appState.mixedPort : null,
         onProgress: (received, total) {
           if (!mounted) return;
           final elapsedSec = ((DateTime.now().millisecondsSinceEpoch - downloadStartMs) / 1000.0)

@@ -1720,7 +1720,9 @@ class AppController extends Notifier<ProxyAppState> {
     }
     state = state.copyWith(checkingUpdate: true);
     try {
-      final result = await AppUpdater.checkForUpdate();
+      final result = await AppUpdater.checkForUpdate(
+        localProxyPort: state.connected ? state.mixedPort : null,
+      );
       state = state.copyWith(
         checkingUpdate: false,
         availableUpdate: result.hasUpdate ? result : null,
