@@ -409,6 +409,16 @@ class CoreEngineBridge {
       await Process.run('networksetup', ['-setwebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
       await Process.run('networksetup', ['-setsecurewebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
       await Process.run('networksetup', ['-setsocksfirewallproxy', 'Wi-Fi', '127.0.0.1', '$port']);
+      await Process.run('networksetup', [
+        '-setproxybypassdomains',
+        'Wi-Fi',
+        '127.0.0.1',
+        'localhost',
+        '*.local',
+        '10.0.0.0/8',
+        '172.16.0.0/12',
+        '192.168.0.0/16',
+      ]);
     }
   }
 

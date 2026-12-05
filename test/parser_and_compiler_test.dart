@@ -428,6 +428,57 @@ proxies:
       final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
       expect(autoLowest['outbounds'], ['韩国节点']);
     });
+
+    test('吞吐优化：桌面 TUN MTU 应为 1500、SOCKS5 仅走 TCP 且代理规则拦截 QUIC', () {
+      const socks = ProxyNode(
+        id: 'sk_opt',
+        name: '住宅SOCKS5',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.88',
+        serverPort: 1080,
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [socks],
+        selectedNodeId: 'sk_opt',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          routingMode: RoutingMode.rule,
+          isMobilePlatform: false,
+          iosLowMemoryMode: false,
+        ),
+      );
+
+      final inbounds = (cfg['inbounds'] as List).cast<Map<String, dynamic>>();
+      final tun = inbounds.firstWhere((i) => i['type'] == 'tun');
+      expect(tun['mtu'], 1500);
+
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final sk = outbounds.firstWhere((o) => o['tag'] == '住宅SOCKS5');
+      expect(sk['version'], '5');
+      expect(sk['network'], 'tcp');
+
+      final route = cfg['route'] as Map<String, dynamic>;
+      final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
+      final cnIdx = rules.indexWhere((r) => r['outbound'] == 'DIRECT' && r['rule_set'] != null);
+      final quicRejectIdx = rules.lastIndexWhere((r) => r['protocol'] == 'quic' && r['action'] == 'reject');
+      expect(cnIdx, greaterThanOrEqualTo(0));
+      expect(quicRejectIdx, greaterThan(cnIdx));
+
+      final globalCfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [socks],
+        selectedNodeId: 'sk_opt',
+        options: const CompilerOptions(routingMode: RoutingMode.global),
+      );
+      final globalRules = ((globalCfg['route'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
+      final globalQuicIdx =
+          globalRules.indexWhere((r) => r['clash_mode'] == 'global' && r['protocol'] == 'quic' && r['action'] == 'reject');
+      final globalProxyIdx = globalRules.indexWhere((r) => r['clash_mode'] == 'global' && r['outbound'] == 'PROXY');
+      expect(globalQuicIdx, greaterThanOrEqualTo(0));
+      expect(globalQuicIdx, lessThan(globalProxyIdx));
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {

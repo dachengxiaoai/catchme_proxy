@@ -202,9 +202,9 @@ class SingBoxConfigCompiler {
           'type': 'urltest',
           'tag': 'AUTO-LOWEST',
           'outbounds': autoLowestTags,
-          // 使用 Google gstatic 204 轻量端点，每 2 分钟自动选优切换最低延迟线路（兼容 CF Workers）
+          // 使用 Google gstatic 204 轻量端点，每 5 分钟自动选优切换最低延迟线路（避免频繁后台测速抢占大文件传输带宽）
           'url': 'https://www.gstatic.com/generate_204',
-          'interval': '2m',
+          'interval': '5m',
           'tolerance': 30,
           'idle_timeout': '30m',
           'interrupt_exist_connections': false,
@@ -215,7 +215,7 @@ class SingBoxConfigCompiler {
           'outbounds': nodeTags,
           // 使用非 Cloudflare IP 的 Google gstatic 204 端点，完美兼容 Cloudflare Workers VLESS 节点
           'url': 'https://www.gstatic.com/generate_204',
-          'interval': '3m',
+          'interval': '10m',
           'tolerance': 50,
           'idle_timeout': '30m',
         },
@@ -317,7 +317,7 @@ class SingBoxConfigCompiler {
           '172.19.0.1/30',
           if (!options.iosLowMemoryMode) 'fdfe:dcba:9876::1/126',
         ],
-        'mtu': options.iosLowMemoryMode ? 1400 : 9000,
+        'mtu': options.iosLowMemoryMode ? 1400 : 1500,
         'auto_route': true,
         'strict_route': true,
         'stack': options.iosLowMemoryMode ? 'gvisor' : 'mixed',
@@ -339,6 +339,7 @@ class SingBoxConfigCompiler {
       {'protocol': 'dns', 'action': 'hijack-dns'},
       {'ip_is_private': true, 'outbound': 'DIRECT'},
       {'clash_mode': 'direct', 'outbound': 'DIRECT'},
+      {'clash_mode': 'global', 'protocol': 'quic', 'action': 'reject'},
       {'clash_mode': 'global', 'outbound': 'PROXY'},
     ];
 
@@ -369,7 +370,11 @@ class SingBoxConfigCompiler {
       rules.addAll([
         {'rule_set': 'geosite-ads', 'action': 'reject'},
         {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
+        // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
+        {'protocol': 'quic', 'action': 'reject'},
       ]);
+    } else if (options.routingMode == RoutingMode.global) {
+      rules.add({'protocol': 'quic', 'action': 'reject'});
     }
 
     return {
@@ -553,6 +558,10 @@ class SingBoxConfigCompiler {
           'tag': tag,
           'server': n.server,
           'server_port': n.serverPort,
+          if (!isHttp) ...{
+            'version': '5',
+            'network': 'tcp',
+          },
           if (n.uuid != null && n.uuid!.isNotEmpty) 'username': n.uuid,
           if (n.password != null && n.password!.isNotEmpty) 'password': n.password,
           if (isHttp && n.tlsEnabled) 'tls': _buildTlsObject(n),
