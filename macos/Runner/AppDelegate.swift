@@ -2,12 +2,175 @@ import Cocoa
 import FlutterMacOS
 
 @main
-class AppDelegate: FlutterAppDelegate {
+class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
+  private weak var mainWindow: NSWindow?
+  private var windowChannel: FlutterMethodChannel?
+  private var statusItem: NSStatusItem?
+  private var statusMenuItem: NSMenuItem?
+  private var allowTerminate = false
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return false
+  }
+
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    showMainWindow()
     return true
   }
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
+  }
+
+  func setupWindowAndTray(window: NSWindow, controller: FlutterViewController) {
+    self.mainWindow = window
+    window.delegate = self
+
+    let channel = FlutterMethodChannel(
+      name: "com.catchme.proxy/window",
+      binaryMessenger: controller.engine.binaryMessenger
+    )
+    self.windowChannel = channel
+
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      switch call.method {
+      case "hideToTray":
+        DispatchQueue.main.async {
+          self.mainWindow?.orderOut(nil)
+          NSApp.setActivationPolicy(.accessory)
+          result(true)
+        }
+      case "showMainWindow":
+        DispatchQueue.main.async {
+          self.showMainWindow()
+          result(true)
+        }
+      case "exitApp":
+        DispatchQueue.main.async {
+          self.allowTerminate = true
+          if let item = self.statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            self.statusItem = nil
+          }
+          result(true)
+          NSApp.terminate(nil)
+        }
+      case "updateTraySpeed":
+        let args = call.arguments as? [String: Any]
+        let connected = args?["connected"] as? Bool ?? false
+        let showSpeed = args?["showSpeed"] as? Bool ?? true
+        let downKB = (args?["downKB"] as? NSNumber)?.doubleValue ?? 0.0
+        let upKB = (args?["upKB"] as? NSNumber)?.doubleValue ?? 0.0
+        DispatchQueue.main.async {
+          self.applyTraySpeed(
+            connected: connected,
+            showSpeed: showSpeed,
+            downKB: downKB,
+            upKB: upKB
+          )
+          result(true)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    setupStatusItem()
+  }
+
+  private func setupStatusItem() {
+    guard statusItem == nil else { return }
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    if let button = item.button {
+      if #available(macOS 11.0, *),
+         let img = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "CatchMe Proxy") {
+        img.isTemplate = true
+        button.image = img
+        button.imagePosition = .imageLeading
+      } else {
+        button.title = "⚡"
+      }
+      button.toolTip = "你追我呀 Proxy"
+    }
+
+    let menu = NSMenu()
+    let infoItem = NSMenuItem(title: "你追我呀 Proxy · 待命", action: nil, keyEquivalent: "")
+    infoItem.isEnabled = false
+    self.statusMenuItem = infoItem
+    menu.addItem(infoItem)
+    menu.addItem(NSMenuItem.separator())
+
+    let openItem = NSMenuItem(title: "打开主界面", action: #selector(handleOpenMainWindow), keyEquivalent: "")
+    openItem.target = self
+    menu.addItem(openItem)
+
+    menu.addItem(NSMenuItem.separator())
+
+    let exitItem = NSMenuItem(title: "完全退出（断开代理）", action: #selector(handleTrayExit), keyEquivalent: "q")
+    exitItem.target = self
+    menu.addItem(exitItem)
+
+    item.menu = menu
+    self.statusItem = item
+  }
+
+  private func applyTraySpeed(connected: Bool, showSpeed: Bool, downKB: Double, upKB: Double) {
+    statusMenuItem?.title = connected ? "你追我呀 Proxy · 已连接" : "你追我呀 Proxy · 待命"
+    guard let button = statusItem?.button else { return }
+
+    if connected && showSpeed {
+      let text = " ↓\(formatCompactSpeed(downKB)) ↑\(formatCompactSpeed(upKB))"
+      let font: NSFont
+      if #available(macOS 10.15, *) {
+        font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+      } else {
+        font = NSFont.systemFont(ofSize: 11, weight: .medium)
+      }
+      button.attributedTitle = NSAttributedString(string: text, attributes: [.font: font])
+      if #available(macOS 11.0, *), button.image != nil {
+        button.imagePosition = .imageLeading
+      }
+    } else {
+      button.attributedTitle = NSAttributedString(string: "")
+      if #available(macOS 11.0, *), button.image != nil {
+        button.imagePosition = .imageOnly
+      } else {
+        button.title = "⚡"
+      }
+    }
+  }
+
+  private func formatCompactSpeed(_ kb: Double) -> String {
+    if kb <= 0.5 { return "0K" }
+    if kb >= 1024.0 {
+      return String(format: "%.1fM", kb / 1024.0)
+    }
+    return "\(Int(kb.rounded()))K"
+  }
+
+  @objc private func handleOpenMainWindow() {
+    showMainWindow()
+  }
+
+  @objc private func handleTrayExit() {
+    windowChannel?.invokeMethod("onTrayExitRequested", arguments: nil)
+  }
+
+  private func showMainWindow() {
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
+    mainWindow?.makeKeyAndOrderFront(nil)
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if allowTerminate {
+      return true
+    }
+    windowChannel?.invokeMethod("onCloseRequested", arguments: nil)
+    return false
   }
 }

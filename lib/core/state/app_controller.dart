@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import '../clash_api/clash_api_client.dart';
@@ -27,6 +28,7 @@ class ProxyAppState {
   final bool autoKillSwitchProtection;
   final bool allowLan;
   final bool launchAtStartup;
+  final bool showTraySpeed;
   final int mixedPort;
   final String selectedGroup;
   final String? selectedNodeId;
@@ -76,6 +78,7 @@ class ProxyAppState {
     this.autoKillSwitchProtection = true,
     this.allowLan = false,
     this.launchAtStartup = false,
+    this.showTraySpeed = true,
     this.mixedPort = 7890,
     this.selectedGroup = 'auto',
     this.selectedNodeId,
@@ -185,6 +188,7 @@ class ProxyAppState {
     bool? autoKillSwitchProtection,
     bool? allowLan,
     bool? launchAtStartup,
+    bool? showTraySpeed,
     int? mixedPort,
     String? selectedGroup,
     String? selectedNodeId,
@@ -233,6 +237,7 @@ class ProxyAppState {
       autoKillSwitchProtection: autoKillSwitchProtection ?? this.autoKillSwitchProtection,
       allowLan: allowLan ?? this.allowLan,
       launchAtStartup: launchAtStartup ?? this.launchAtStartup,
+      showTraySpeed: showTraySpeed ?? this.showTraySpeed,
       mixedPort: mixedPort ?? this.mixedPort,
       selectedGroup: selectedGroup ?? this.selectedGroup,
       selectedNodeId: selectedNodeId ?? this.selectedNodeId,
@@ -272,6 +277,7 @@ class ProxyAppState {
 final appControllerProvider = NotifierProvider<AppController, ProxyAppState>(AppController.new);
 
 class AppController extends Notifier<ProxyAppState> {
+  static const MethodChannel _windowChannel = MethodChannel('com.catchme.proxy/window');
   final CoreEngineBridge _engine = CoreEngineBridge();
   ClashApiClient _clashApi = const ClashApiClient();
   final Random _rng = Random();
@@ -281,6 +287,24 @@ class AppController extends Notifier<ProxyAppState> {
   String _compiledAutoPoolSignature = '';
   bool _refreshingLiveLatency = false;
   int _consecutiveLiveLatencyFailures = 0;
+  int _lastTraySpeedPushMs = 0;
+
+  void _pushMacOsTraySpeed({bool force = false}) {
+    if (!Platform.isMacOS) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!force && nowMs - _lastTraySpeedPushMs < 800) return;
+    _lastTraySpeedPushMs = nowMs;
+    unawaited(
+      _windowChannel
+          .invokeMethod('updateTraySpeed', {
+            'connected': state.connected,
+            'showSpeed': state.showTraySpeed,
+            'downKB': state.connected ? state.downSpeedKB : 0.0,
+            'upKB': state.connected ? state.upSpeedKB : 0.0,
+          })
+          .then<void>((_) {}, onError: (_) {}),
+    );
+  }
 
   String _computeAutoPoolSignature() {
     if (state.autoSelectAllLines) {
@@ -400,6 +424,7 @@ class AppController extends Notifier<ProxyAppState> {
       final killSwitch =
           map['auto_kill_switch'] is bool ? map['auto_kill_switch'] as bool : state.autoKillSwitchProtection;
       final allowLan = map['allow_lan'] is bool ? map['allow_lan'] as bool : state.allowLan;
+      final showTraySpeed = map['show_tray_speed'] is bool ? map['show_tray_speed'] as bool : true;
       final sortByLatency = map['sort_by_latency'] is bool ? map['sort_by_latency'] as bool : state.sortByLatency;
 
       final routingMode = routingStr != null
@@ -433,6 +458,7 @@ class AppController extends Notifier<ProxyAppState> {
         fakeIpEnabled: fakeIp,
         autoKillSwitchProtection: killSwitch,
         allowLan: allowLan,
+        showTraySpeed: showTraySpeed,
         sortByLatency: sortByLatency,
         autoCheckUpdate: autoCheckUpdate,
         skippedUpdateVersion: skippedUpdateVersion,
@@ -526,6 +552,7 @@ class AppController extends Notifier<ProxyAppState> {
       } else if (skin != null) {
         state = state.copyWith(skin: skin);
       }
+      _pushMacOsTraySpeed(force: true);
     } catch (_) {}
   }
 
@@ -542,6 +569,7 @@ class AppController extends Notifier<ProxyAppState> {
       'fake_ip_enabled': state.fakeIpEnabled,
       'auto_kill_switch': state.autoKillSwitchProtection,
       'allow_lan': state.allowLan,
+      'show_tray_speed': state.showTraySpeed,
       'sort_by_latency': state.sortByLatency,
       'selected_group': state.selectedGroup,
       'selected_node_id': state.selectedNodeId,
@@ -611,6 +639,7 @@ class AppController extends Notifier<ProxyAppState> {
         clearAutoSelectedTag: true,
         statusBannerMessage: '已安全断开代理并还原系统网络',
       );
+      _pushMacOsTraySpeed(force: true);
       return '已安全断开代理并还原系统网络';
     }
 
@@ -671,6 +700,7 @@ class AppController extends Notifier<ProxyAppState> {
     );
     _consecutiveLiveLatencyFailures = 0;
     _startTelemetryLoop(useRealClashWs: res.runningRealCore);
+    _pushMacOsTraySpeed(force: true);
     return finalMessage;
   }
 
@@ -733,6 +763,7 @@ class AppController extends Notifier<ProxyAppState> {
       upHistory: newUpHist,
       nodes: updatedNodes,
     );
+    _pushMacOsTraySpeed();
   }
 
   void _stopTelemetryLoop() {
@@ -1664,6 +1695,12 @@ class AppController extends Notifier<ProxyAppState> {
   void updateAutoCheckUpdate(bool enabled) {
     state = state.copyWith(autoCheckUpdate: enabled);
     _persistState();
+  }
+
+  void updateShowTraySpeed(bool enabled) {
+    state = state.copyWith(showTraySpeed: enabled);
+    unawaited(_persistState());
+    _pushMacOsTraySpeed(force: true);
   }
 
   void skipUpdateVersion(String version) {

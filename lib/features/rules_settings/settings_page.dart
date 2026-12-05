@@ -224,6 +224,17 @@ class SettingsPage extends ConsumerWidget {
               Divider(height: 1, color: palette.borderSubtle),
               _SettingSwitchRow(
                 palette: palette,
+                title: '菜单栏实时上下行速率显示 (macOS)',
+                subtitle: '在 macOS 顶部菜单栏实时展示当前上下行网速，关闭窗口后程序将保留在后台托盘运行',
+                value: appState.showTraySpeed,
+                onChanged: (v) {
+                  ctrl.updateShowTraySpeed(v);
+                  onShowToast(v ? '已开启菜单栏实时速率显示' : '已关闭菜单栏实时速率显示');
+                },
+              ),
+              Divider(height: 1, color: palette.borderSubtle),
+              _SettingSwitchRow(
+                palette: palette,
                 title: 'Fake-IP 极速防污染 DNS 引擎 (强烈推荐)',
                 subtitle: '国内域名走 223.5.5.5 DoH 直连解析，海外域名映射 198.18.0.0/15 远端无污染解析，彻底杜绝 DNS/WebRTC 泄漏',
                 value: appState.fakeIpEnabled,
