@@ -9,6 +9,7 @@ class CompilerOptions {
   final RoutingMode routingMode;
   final bool fakeIpEnabled;
   final bool allowLan;
+  final bool blockAdsEnabled;
   final int mixedPort;
   final int clashApiPort;
   final String clashApiSecret;
@@ -29,6 +30,7 @@ class CompilerOptions {
     this.routingMode = RoutingMode.rule,
     this.fakeIpEnabled = true,
     this.allowLan = false,
+    this.blockAdsEnabled = false,
     this.mixedPort = 7890,
     this.clashApiPort = 19090,
     this.clashApiSecret = 'catchme-local-secret',
@@ -255,7 +257,7 @@ class SingBoxConfigCompiler {
           'detour': isDirectAll ? 'DIRECT' : 'PROXY',
         },
         {
-          'type': 'https',
+          'type': 'udp',
           'tag': 'dns-direct',
           'server': '223.5.5.5',
         },
@@ -276,14 +278,35 @@ class SingBoxConfigCompiler {
           'clash_mode': 'global',
           'server': useFakeIp ? 'dns-fakeip' : 'dns-remote',
         },
-        {
-          'rule_set': 'geosite-ads',
-          'action': 'reject',
-        },
+        if (options.blockAdsEnabled)
+          {
+            'rule_set': 'geosite-ads',
+            'action': 'reject',
+          },
         {
           'rule_set': 'geosite-cn',
           'server': 'dns-direct',
         },
+        // Fake-IP 跳过白名单：测速站点、系统连通性检测与 NTP 直连返回真实 IP，避免与直连节点分裂
+        if (useFakeIp)
+          {
+            'domain_suffix': [
+              'speedtest.cn',
+              'ooklaserver.net',
+              'speedtest.net',
+              'captive.apple.com',
+              'time.apple.com',
+              'time.windows.com',
+              'pool.ntp.org',
+              'msftconnecttest.com',
+              'msftncsi.com',
+              'local',
+              'localhost',
+              'lan',
+              'home.arpa',
+            ],
+            'server': 'dns-direct',
+          },
         if (useFakeIp)
           {
             'query_type': ['A', 'AAAA'],
@@ -384,7 +407,11 @@ class SingBoxConfigCompiler {
 
     if (options.routingMode == RoutingMode.rule) {
       rules.addAll([
-        {'rule_set': 'geosite-ads', 'action': 'reject'},
+        if (options.blockAdsEnabled) {'rule_set': 'geosite-ads', 'action': 'reject'},
+        {
+          'domain_suffix': ['speedtest.cn', 'ooklaserver.net'],
+          'outbound': 'DIRECT',
+        },
         {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
         // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
         {'protocol': 'quic', 'action': 'reject'},
@@ -397,22 +424,31 @@ class SingBoxConfigCompiler {
       'auto_detect_interface': !options.isAndroidPlatform,
       'default_domain_resolver': 'dns-direct',
       'rules': rules,
-      'rule_set': _buildRuleSetDefinitions(options.localRulesDir),
+      'rule_set': _buildRuleSetDefinitions(
+        options.localRulesDir,
+        includeAds: options.blockAdsEnabled,
+      ),
       'final': finalOutbound,
     };
   }
 
   /// 优先加载本地内置离线 .srs 二进制规则集（0.1秒极速启动免联网下载死锁）
-  static List<Map<String, dynamic>> _buildRuleSetDefinitions(String? localRulesDir) {
+  static List<Map<String, dynamic>> _buildRuleSetDefinitions(
+    String? localRulesDir, {
+    bool includeAds = false,
+  }) {
     if (localRulesDir != null) {
       final cnSite = p.join(localRulesDir, 'geosite-cn.srs');
       final cnIp = p.join(localRulesDir, 'geoip-cn.srs');
       final adsSite = p.join(localRulesDir, 'geosite-category-ads-all.srs');
-      if (File(cnSite).existsSync() && File(cnIp).existsSync() && File(adsSite).existsSync()) {
+      if (File(cnSite).existsSync() &&
+          File(cnIp).existsSync() &&
+          (!includeAds || File(adsSite).existsSync())) {
         return [
           {'tag': 'geosite-cn', 'type': 'local', 'format': 'binary', 'path': cnSite},
           {'tag': 'geoip-cn', 'type': 'local', 'format': 'binary', 'path': cnIp},
-          {'tag': 'geosite-ads', 'type': 'local', 'format': 'binary', 'path': adsSite},
+          if (includeAds)
+            {'tag': 'geosite-ads', 'type': 'local', 'format': 'binary', 'path': adsSite},
         ];
       }
     }
@@ -432,13 +468,14 @@ class SingBoxConfigCompiler {
         'url': 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs',
         'download_detour': 'PROXY',
       },
-      {
-        'tag': 'geosite-ads',
-        'type': 'remote',
-        'format': 'binary',
-        'url': 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs',
-        'download_detour': 'PROXY',
-      },
+      if (includeAds)
+        {
+          'tag': 'geosite-ads',
+          'type': 'remote',
+          'format': 'binary',
+          'url': 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs',
+          'download_detour': 'PROXY',
+        },
     ];
   }
 

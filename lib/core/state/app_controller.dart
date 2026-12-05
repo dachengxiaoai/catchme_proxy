@@ -25,6 +25,7 @@ class ProxyAppState {
   final RoutingMode routingMode;
   final PerAppProxyMode perAppProxyMode;
   final bool fakeIpEnabled;
+  final bool blockAdsEnabled;
   final bool autoKillSwitchProtection;
   final bool allowLan;
   final bool launchAtStartup;
@@ -75,6 +76,7 @@ class ProxyAppState {
     this.routingMode = RoutingMode.rule,
     this.perAppProxyMode = PerAppProxyMode.bypassCn,
     this.fakeIpEnabled = true,
+    this.blockAdsEnabled = false,
     this.autoKillSwitchProtection = true,
     this.allowLan = false,
     this.launchAtStartup = false,
@@ -185,6 +187,7 @@ class ProxyAppState {
     RoutingMode? routingMode,
     PerAppProxyMode? perAppProxyMode,
     bool? fakeIpEnabled,
+    bool? blockAdsEnabled,
     bool? autoKillSwitchProtection,
     bool? allowLan,
     bool? launchAtStartup,
@@ -234,6 +237,7 @@ class ProxyAppState {
       routingMode: routingMode ?? this.routingMode,
       perAppProxyMode: perAppProxyMode ?? this.perAppProxyMode,
       fakeIpEnabled: fakeIpEnabled ?? this.fakeIpEnabled,
+      blockAdsEnabled: blockAdsEnabled ?? this.blockAdsEnabled,
       autoKillSwitchProtection: autoKillSwitchProtection ?? this.autoKillSwitchProtection,
       allowLan: allowLan ?? this.allowLan,
       launchAtStartup: launchAtStartup ?? this.launchAtStartup,
@@ -421,6 +425,11 @@ class AppController extends Notifier<ProxyAppState> {
       final savedNodeId = map['selected_node_id'] as String?;
       final savedNodeKey = map['selected_node_key'] as String?;
       final fakeIp = map['fake_ip_enabled'] is bool ? map['fake_ip_enabled'] as bool : state.fakeIpEnabled;
+      final blockAds = map['block_ads_enabled'] is bool ? map['block_ads_enabled'] as bool : false;
+      final savedCustomRulesRaw = map['custom_rules'] as List<dynamic>?;
+      final loadedCustomRules = (savedCustomRulesRaw != null)
+          ? savedCustomRulesRaw.map((e) => CustomRoutingRule.fromJson(e as Map<String, dynamic>)).toList()
+          : const <CustomRoutingRule>[];
       final killSwitch =
           map['auto_kill_switch'] is bool ? map['auto_kill_switch'] as bool : state.autoKillSwitchProtection;
       final allowLan = map['allow_lan'] is bool ? map['allow_lan'] as bool : state.allowLan;
@@ -456,6 +465,8 @@ class AppController extends Notifier<ProxyAppState> {
         inboundMode: inboundMode,
         perAppProxyMode: perAppMode,
         fakeIpEnabled: fakeIp,
+        blockAdsEnabled: blockAds,
+        customRules: loadedCustomRules,
         autoKillSwitchProtection: killSwitch,
         allowLan: allowLan,
         showTraySpeed: showTraySpeed,
@@ -567,6 +578,7 @@ class AppController extends Notifier<ProxyAppState> {
       'inbound_mode': state.inboundMode.name,
       'per_app_proxy_mode': state.perAppProxyMode.name,
       'fake_ip_enabled': state.fakeIpEnabled,
+      'block_ads_enabled': state.blockAdsEnabled,
       'auto_kill_switch': state.autoKillSwitchProtection,
       'allow_lan': state.allowLan,
       'show_tray_speed': state.showTraySpeed,
@@ -582,6 +594,7 @@ class AppController extends Notifier<ProxyAppState> {
       'saved_nodes': state.nodes.map((n) => n.toJson()).toList(),
       'saved_profiles': state.profiles.map((p) => p.toJson()).toList(),
       'saved_chains': state.chains.map((c) => c.toJson()).toList(),
+      'custom_rules': state.customRules.map((r) => r.toJson()).toList(),
     });
   }
 
@@ -602,6 +615,7 @@ class AppController extends Notifier<ProxyAppState> {
       routingMode: state.routingMode,
       fakeIpEnabled: state.fakeIpEnabled,
       allowLan: state.allowLan,
+      blockAdsEnabled: state.blockAdsEnabled,
       mixedPort: state.mixedPort,
       clashApiPort: _clashApi.port,
       isMobilePlatform: isMobile,
@@ -1691,6 +1705,52 @@ class AppController extends Notifier<ProxyAppState> {
   void updatePerAppProxyMode(PerAppProxyMode mode) {
     state = state.copyWith(perAppProxyMode: mode);
     unawaited(_persistState());
+  }
+
+  Future<String> updateBlockAds(bool enabled) async {
+    state = state.copyWith(blockAdsEnabled: enabled);
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return enabled
+        ? '已开启广告拦截 (geosite-ads)，如遇部分网页异常可随时关闭'
+        : '已关闭广告拦截，避免误杀测速站与 AI 服务回调域名';
+  }
+
+  Future<String> addCustomRule({
+    required String matchType,
+    required String pattern,
+    required String action,
+  }) async {
+    final trimmed = pattern.trim();
+    if (trimmed.isEmpty) return '匹配规则内容不能为空';
+    final rule = CustomRoutingRule(
+      id: 'rule_${DateTime.now().millisecondsSinceEpoch}',
+      matchType: matchType,
+      pattern: trimmed,
+      action: action,
+    );
+    state = state.copyWith(customRules: [rule, ...state.customRules]);
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已添加自定义规则：$trimmed';
+  }
+
+  Future<String> deleteCustomRule(String ruleId) async {
+    state = state.copyWith(
+      customRules: state.customRules.where((r) => r.id != ruleId).toList(),
+    );
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return '已删除自定义分流规则';
   }
 
   void updateAutoCheckUpdate(bool enabled) {

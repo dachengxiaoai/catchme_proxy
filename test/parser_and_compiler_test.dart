@@ -517,6 +517,57 @@ proxies:
       expect(cidrs.contains('192.168.0.0/16'), isTrue);
       expect(cidrs.contains('198.18.0.0/15'), isFalse);
     });
+
+    test('默认应关闭 geosite-ads 避免误杀、直连 DNS 为 UDP 且内置 speedtest.cn Fake-IP 跳过白名单', () {
+      const node = ProxyNode(
+        id: 'n_dns',
+        name: '日本节点',
+        regionCode: 'JP',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'jp.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+
+      final defaultCfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'n_dns',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          routingMode: RoutingMode.rule,
+          fakeIpEnabled: true,
+        ),
+      );
+
+      final dns = defaultCfg['dns'] as Map<String, dynamic>;
+      final dnsServers = (dns['servers'] as List).cast<Map<String, dynamic>>();
+      final directDns = dnsServers.firstWhere((s) => s['tag'] == 'dns-direct');
+      expect(directDns['type'], 'udp');
+      expect(directDns['server'], '223.5.5.5');
+
+      final dnsRules = (dns['rules'] as List).cast<Map<String, dynamic>>();
+      expect(dnsRules.any((r) => r['rule_set'] == 'geosite-ads'), isFalse);
+      final filterRule = dnsRules.firstWhere((r) => r['domain_suffix'] != null);
+      expect((filterRule['domain_suffix'] as List).contains('speedtest.cn'), isTrue);
+      expect(filterRule['server'], 'dns-direct');
+
+      final route = defaultCfg['route'] as Map<String, dynamic>;
+      final routeRules = (route['rules'] as List).cast<Map<String, dynamic>>();
+      expect(routeRules.any((r) => r['rule_set'] == 'geosite-ads'), isFalse);
+      final ruleSets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
+      expect(ruleSets.any((rs) => rs['tag'] == 'geosite-ads'), isFalse);
+
+      final adsEnabledCfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'n_dns',
+        options: const CompilerOptions(blockAdsEnabled: true),
+      );
+      final adsRoute = adsEnabledCfg['route'] as Map<String, dynamic>;
+      final adsRuleSets = (adsRoute['rule_set'] as List).cast<Map<String, dynamic>>();
+      expect(adsRuleSets.any((rs) => rs['tag'] == 'geosite-ads'), isTrue);
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {
