@@ -292,6 +292,9 @@ class AppController extends Notifier<ProxyAppState> {
   bool _refreshingLiveLatency = false;
   int _consecutiveLiveLatencyFailures = 0;
   int _lastTraySpeedPushMs = 0;
+  DateTime? _lastTelemetryTickAt;
+  DateTime? _lastWakeRecoveryAt;
+  bool _recoveringFromWake = false;
 
   void _pushMacOsTraySpeed({bool force = false}) {
     if (!Platform.isMacOS) return;
@@ -731,8 +734,16 @@ class AppController extends Notifier<ProxyAppState> {
       }, onError: (_) {});
     }
 
+    _lastTelemetryTickAt = DateTime.now();
     _telemetryTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (!state.connected) return;
+      final now = DateTime.now();
+      final prev = _lastTelemetryTickAt;
+      _lastTelemetryTickAt = now;
+      if (prev != null && now.difference(prev).inSeconds >= 15) {
+        unawaited(handleSystemWake(source: 'clock_jump_${now.difference(prev).inSeconds}s'));
+        return;
+      }
       state = state.copyWith(uptimeSeconds: state.uptimeSeconds + 1);
 
       if (state.runningRealCore) {
@@ -784,8 +795,72 @@ class AppController extends Notifier<ProxyAppState> {
   void _stopTelemetryLoop() {
     _telemetryTimer?.cancel();
     _telemetryTimer = null;
+    _lastTelemetryTickAt = null;
     _wsTrafficSub?.cancel();
     _wsTrafficSub = null;
+  }
+
+  /// 系统从休眠/锁屏唤醒后自动清空残留连接、等待网卡就绪并重载内核与 TUN DNS
+  Future<void> handleSystemWake({String source = 'system'}) async {
+    if (!state.connected || state.connecting || _recoveringFromWake) return;
+    final now = DateTime.now();
+    if (_lastWakeRecoveryAt != null && now.difference(_lastWakeRecoveryAt!).inSeconds < 12) {
+      return;
+    }
+
+    _recoveringFromWake = true;
+    _lastWakeRecoveryAt = now;
+    try {
+      state = state.copyWith(statusBannerMessage: '检测到系统唤醒，正在自动重连网络...');
+      if (state.runningRealCore) {
+        try {
+          await _clashApi.closeAllConnections();
+        } catch (_) {}
+      }
+
+      // 等待 Wi-Fi 重新关联及 DHCP / 默认路由稳定
+      await Future<void>.delayed(const Duration(milliseconds: 1800));
+      if (!state.connected) return;
+
+      final realNodes = state.realNodes;
+      if (realNodes.isEmpty) return;
+
+      _compiledAutoPoolSignature = _computeAutoPoolSignature();
+      final compiledJson = SingBoxConfigCompiler.compileJsonString(
+        nodes: realNodes,
+        selectedNodeId: state.selectedNodeId,
+        options: _currentCompilerOptions(),
+        chains: state.chains,
+      );
+
+      await _engine.stop();
+      final res = await _engine.start(
+        compiledSingBoxJson: compiledJson,
+        inboundMode: state.inboundMode,
+        mixedPort: state.mixedPort,
+        perAppMode: state.perAppProxyMode,
+      );
+
+      if (res.success) {
+        state = state.copyWith(
+          connected: true,
+          runningRealCore: res.runningRealCore,
+          liveLatencyMs: -1,
+          liveLatencyProbing: false,
+          statusBannerMessage: '系统唤醒后已自动恢复代理连接',
+        );
+        _consecutiveLiveLatencyFailures = 0;
+        _startTelemetryLoop(useRealClashWs: res.runningRealCore);
+        _pushMacOsTraySpeed(force: true);
+      } else {
+        state = state.copyWith(
+          statusBannerMessage: '系统唤醒自动恢复失败：${res.message}',
+        );
+      }
+    } finally {
+      _recoveringFromWake = false;
+      _lastTelemetryTickAt = DateTime.now();
+    }
   }
 
   Future<void> setRoutingMode(RoutingMode mode) async {

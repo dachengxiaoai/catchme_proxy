@@ -8,6 +8,17 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
   private var statusItem: NSStatusItem?
   private var statusMenuItem: NSMenuItem?
   private var allowTerminate = false
+  private var wakeObserverRegistered = false
+
+  deinit {
+    if wakeObserverRegistered {
+      NSWorkspace.shared.notificationCenter.removeObserver(
+        self,
+        name: NSWorkspace.didWakeNotification,
+        object: nil
+      )
+    }
+  }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return false
@@ -80,6 +91,24 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     }
 
     setupStatusItem()
+    registerWakeObserver()
+  }
+
+  private func registerWakeObserver() {
+    guard !wakeObserverRegistered else { return }
+    wakeObserverRegistered = true
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self,
+      selector: #selector(handleSystemWake(_:)),
+      name: NSWorkspace.didWakeNotification,
+      object: nil
+    )
+  }
+
+  @objc private func handleSystemWake(_ notification: Notification) {
+    DispatchQueue.main.async {
+      self.windowChannel?.invokeMethod("onSystemWake", arguments: nil)
+    }
   }
 
   private func setupStatusItem() {

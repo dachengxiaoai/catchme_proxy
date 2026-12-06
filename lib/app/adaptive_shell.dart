@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,6 +39,8 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
         _showCloseChoiceDialog();
       } else if (call.method == 'onTrayExitRequested') {
         await _performFullExit();
+      } else if (call.method == 'onSystemWake') {
+        unawaited(ref.read(appControllerProvider.notifier).handleSystemWake(source: 'macos_didWake'));
       }
     });
     Future.delayed(const Duration(seconds: 3), _runAutoUpdateCheck);
