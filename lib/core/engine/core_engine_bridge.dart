@@ -1,10 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../models/proxy_models.dart';
 import '../storage/app_file_helper.dart';
+
+typedef _InternetSetOptionNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Void> hInternet,
+  ffi.Uint32 dwOption,
+  ffi.Pointer<ffi.Void> lpBuffer,
+  ffi.Uint32 dwBufferLength,
+);
+typedef _InternetSetOptionDart = int Function(
+  ffi.Pointer<ffi.Void> hInternet,
+  int dwOption,
+  ffi.Pointer<ffi.Void> lpBuffer,
+  int dwBufferLength,
+);
 
 /// 启动内核返回结果
 class EngineStartResult {
@@ -517,6 +531,7 @@ class CoreEngineBridge {
           '/f'
         ],
       );
+      _notifyWindowsProxyChanged();
     } else if (Platform.isMacOS) {
       await Process.run('networksetup', ['-setwebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
       await Process.run('networksetup', ['-setsecurewebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
@@ -538,11 +553,26 @@ class CoreEngineBridge {
     if (Platform.isWindows) {
       const regPath = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
       await Process.run('reg', ['add', regPath, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f']);
+      _notifyWindowsProxyChanged();
     } else if (Platform.isMacOS) {
       await Process.run('networksetup', ['-setwebproxystate', 'Wi-Fi', 'off']);
       await Process.run('networksetup', ['-setsecurewebproxystate', 'Wi-Fi', 'off']);
       await Process.run('networksetup', ['-setsocksfirewallproxystate', 'Wi-Fi', 'off']);
     }
+  }
+
+  /// 通知 Windows WinINet 立即刷新系统代理设置，避免浏览器或系统组件延迟生效
+  void _notifyWindowsProxyChanged() {
+    if (!Platform.isWindows) return;
+    try {
+      final wininet = ffi.DynamicLibrary.open('wininet.dll');
+      final internetSetOption =
+          wininet.lookupFunction<_InternetSetOptionNative, _InternetSetOptionDart>('InternetSetOptionW');
+      const int internetOptionSettingsChanged = 39;
+      const int internetOptionRefresh = 37;
+      internetSetOption(ffi.nullptr, internetOptionSettingsChanged, ffi.nullptr, 0);
+      internetSetOption(ffi.nullptr, internetOptionRefresh, ffi.nullptr, 0);
+    } catch (_) {}
   }
 
   /// macOS TUN 模式下将 Wi-Fi DNS 指向 TUN 内网网段 172.19.0.2，确保系统 DNS 强制进入 utunX 命中 hijack-dns / Fake-IP

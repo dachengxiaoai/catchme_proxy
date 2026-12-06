@@ -244,7 +244,6 @@ class SingBoxConfigCompiler {
   }
 
   static Map<String, dynamic> _buildDnsSection(CompilerOptions options) {
-    final bool isDirectAll = options.routingMode == RoutingMode.direct;
     // Android 上由 hev-socks5-tunnel 的 mapdns 在 TUN 层做 Fake-IP 映射，sing-box 内部不再重复启用 fakeip
     final bool useFakeIp = options.fakeIpEnabled && !options.isAndroidPlatform;
     return {
@@ -254,7 +253,7 @@ class SingBoxConfigCompiler {
           'type': 'https',
           'tag': 'dns-remote',
           'server': '8.8.8.8',
-          'detour': isDirectAll ? 'DIRECT' : 'PROXY',
+          'detour': 'PROXY',
         },
         {
           'type': 'udp',
@@ -314,7 +313,7 @@ class SingBoxConfigCompiler {
             'rewrite_ttl': 1,
           },
       ],
-      'final': isDirectAll ? 'dns-direct' : 'dns-remote',
+      'final': 'dns-remote',
       'strategy': 'prefer_ipv4',
       'independent_cache': true,
     };
@@ -354,11 +353,7 @@ class SingBoxConfigCompiler {
   }
 
   static Map<String, dynamic> _buildRouteSection(CompilerOptions options) {
-    final String finalOutbound = switch (options.routingMode) {
-      RoutingMode.rule => 'PROXY',
-      RoutingMode.global => 'PROXY',
-      RoutingMode.direct => 'DIRECT',
-    };
+    const String finalOutbound = 'PROXY';
 
     final List<Map<String, dynamic>> rules = [
       {'action': 'sniff'},
@@ -405,20 +400,17 @@ class SingBoxConfigCompiler {
       });
     }
 
-    if (options.routingMode == RoutingMode.rule) {
-      rules.addAll([
-        if (options.blockAdsEnabled) {'rule_set': 'geosite-ads', 'action': 'reject'},
-        {
-          'domain_suffix': ['speedtest.cn', 'ooklaserver.net'],
-          'outbound': 'DIRECT',
-        },
-        {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
-        // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
-        {'protocol': 'quic', 'action': 'reject'},
-      ]);
-    } else if (options.routingMode == RoutingMode.global) {
-      rules.add({'protocol': 'quic', 'action': 'reject'});
-    }
+    // 始终编入 rule 模式的规则，确保从 direct / global 热切换回 rule 时无需重启内核即可立即生效
+    rules.addAll([
+      if (options.blockAdsEnabled) {'rule_set': 'geosite-ads', 'action': 'reject'},
+      {
+        'domain_suffix': ['speedtest.cn', 'ooklaserver.net'],
+        'outbound': 'DIRECT',
+      },
+      {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
+      // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
+      {'protocol': 'quic', 'action': 'reject'},
+    ]);
 
     return {
       'auto_detect_interface': !options.isAndroidPlatform,

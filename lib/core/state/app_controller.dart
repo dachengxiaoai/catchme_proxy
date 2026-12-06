@@ -640,6 +640,9 @@ class AppController extends Notifier<ProxyAppState> {
 
     if (state.connected) {
       state = state.copyWith(connecting: true);
+      if (state.runningRealCore) {
+        await _clashApi.closeAllConnections();
+      }
       await _engine.stop();
       _stopTelemetryLoop();
       _consecutiveLiveLatencyFailures = 0;
@@ -868,6 +871,7 @@ class AppController extends Notifier<ProxyAppState> {
     unawaited(_persistState());
     if (state.connected && state.runningRealCore) {
       await _clashApi.updateRoutingMode(mode);
+      await _clashApi.closeAllConnections();
     }
   }
 
@@ -920,6 +924,7 @@ class AppController extends Notifier<ProxyAppState> {
           await toggleConnection();
         } else {
           await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: 'AUTO-LOWEST');
+          await _clashApi.closeAllConnections();
           unawaited(refreshAutoSelectedOutbound());
           unawaited(refreshLiveLatency());
         }
@@ -934,6 +939,7 @@ class AppController extends Notifier<ProxyAppState> {
         } else {
           await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: 'AUTO-BEST');
         }
+        await _clashApi.closeAllConnections();
         unawaited(refreshLiveLatency());
       }
     }
@@ -1007,6 +1013,7 @@ class AppController extends Notifier<ProxyAppState> {
       }
       if (targetTag != null) {
         await _clashApi.selectOutbound(groupTag: 'PROXY', outboundTag: targetTag);
+        await _clashApi.closeAllConnections();
         unawaited(refreshLiveLatency(force: true));
       }
     }
