@@ -407,7 +407,10 @@ class SingBoxConfigCompiler {
         'domain_suffix': ['speedtest.cn', 'ooklaserver.net'],
         'outbound': 'DIRECT',
       },
-      {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
+      {'rule_set': 'geosite-cn', 'outbound': 'DIRECT'},
+      // 系统代理入站仅携带域名时，先通过国内 DNS 解析出真实 IP 再交给 geoip-cn 判定，避免未收录的国内查 IP/小众网站误走代理
+      {'inbound': ['mixed-in'], 'action': 'resolve', 'server': 'dns-direct'},
+      {'rule_set': 'geoip-cn', 'outbound': 'DIRECT'},
       // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
       {'protocol': 'quic', 'action': 'reject'},
     ]);
