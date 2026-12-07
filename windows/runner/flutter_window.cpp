@@ -443,6 +443,8 @@ void FlutterWindow::UpdateSpeedOverlayVisibility() {
     }
     if (speed_overlay_hwnd_) {
       ShowWindow(speed_overlay_hwnd_, SW_SHOWNOACTIVATE);
+      SetWindowPos(speed_overlay_hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
       InvalidateRect(speed_overlay_hwnd_, nullptr, FALSE);
     }
   } else if (speed_overlay_hwnd_) {
@@ -479,7 +481,7 @@ void FlutterWindow::CreateSpeedOverlayWindow() {
   speed_overlay_hwnd_ = CreateWindowExW(
       WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
       kSpeedOverlayClassName, L"你追我呀网速悬浮条", WS_POPUP, pos_x, pos_y,
-      width, height, GetHandle(), nullptr, hinst, this);
+      width, height, nullptr, nullptr, hinst, this);
 
   if (speed_overlay_hwnd_) {
     SetLayeredWindowAttributes(speed_overlay_hwnd_, 0, 236, LWA_ALPHA);
