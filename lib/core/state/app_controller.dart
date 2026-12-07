@@ -722,6 +722,10 @@ class AppController extends Notifier<ProxyAppState> {
       statusBannerMessage: finalMessage,
     );
     _consecutiveLiveLatencyFailures = 0;
+    if (res.runningRealCore) {
+      // sing-box 的 cache.db 会持久化上次 Clash 模式并覆盖 default_mode，启动后强制同步一次确保与 UI 一致
+      await _clashApi.updateRoutingMode(state.routingMode);
+    }
     _startTelemetryLoop(useRealClashWs: res.runningRealCore);
     _pushDesktopTrayState(force: true);
     return finalMessage;
@@ -855,6 +859,9 @@ class AppController extends Notifier<ProxyAppState> {
           statusBannerMessage: '系统唤醒后已自动恢复代理连接',
         );
         _consecutiveLiveLatencyFailures = 0;
+        if (res.runningRealCore) {
+          await _clashApi.updateRoutingMode(state.routingMode);
+        }
         _startTelemetryLoop(useRealClashWs: res.runningRealCore);
         _pushDesktopTrayState(force: true);
       } else {
