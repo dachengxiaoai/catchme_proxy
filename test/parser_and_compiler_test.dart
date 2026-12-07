@@ -549,9 +549,22 @@ proxies:
 
       final dnsRules = (dns['rules'] as List).cast<Map<String, dynamic>>();
       expect(dnsRules.any((r) => r['rule_set'] == 'geosite-ads'), isFalse);
-      final filterRule = dnsRules.firstWhere((r) => r['domain_suffix'] != null);
-      expect((filterRule['domain_suffix'] as List).contains('speedtest.cn'), isTrue);
-      expect(filterRule['server'], 'dns-direct');
+      expect(
+        dnsRules.any(
+          (r) =>
+              r['server'] == 'dns-direct' &&
+              ((r['domain_suffix'] as List?)?.contains('cn') ?? false),
+        ),
+        isTrue,
+      );
+      expect(
+        dnsRules.any(
+          (r) =>
+              r['server'] == 'dns-direct' &&
+              ((r['domain_suffix'] as List?)?.contains('speedtest.cn') ?? false),
+        ),
+        isTrue,
+      );
 
       final route = defaultCfg['route'] as Map<String, dynamic>;
       final routeRules = (route['rules'] as List).cast<Map<String, dynamic>>();

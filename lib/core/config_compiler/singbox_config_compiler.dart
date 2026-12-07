@@ -283,6 +283,10 @@ class SingBoxConfigCompiler {
             'action': 'reject',
           },
         {
+          'domain_suffix': ['cn'],
+          'server': 'dns-direct',
+        },
+        {
           'rule_set': 'geosite-cn',
           'server': 'dns-direct',
         },
@@ -352,6 +356,16 @@ class SingBoxConfigCompiler {
     return list;
   }
 
+  static const List<String> _privateIpCidrs = [
+    '10.0.0.0/8',
+    '127.0.0.0/8',
+    '169.254.0.0/16',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+    '::1/128',
+    'fe80::/10',
+  ];
+
   static Map<String, dynamic> _buildRouteSection(CompilerOptions options) {
     const String finalOutbound = 'PROXY';
 
@@ -361,15 +375,7 @@ class SingBoxConfigCompiler {
       {'port': 53, 'action': 'hijack-dns'},
       // 使用显式内网网段替代 ip_is_private，避免 Fake-IP (198.18.0.0/15, fc00::/18) 被误判为私网走 DIRECT
       {
-        'ip_cidr': [
-          '10.0.0.0/8',
-          '127.0.0.0/8',
-          '169.254.0.0/16',
-          '172.16.0.0/12',
-          '192.168.0.0/16',
-          '::1/128',
-          'fe80::/10',
-        ],
+        'ip_cidr': _privateIpCidrs,
         'outbound': 'DIRECT',
       },
       {'clash_mode': 'direct', 'outbound': 'DIRECT'},
@@ -407,9 +413,15 @@ class SingBoxConfigCompiler {
         'domain_suffix': ['speedtest.cn', 'ooklaserver.net'],
         'outbound': 'DIRECT',
       },
+      // 对标 Shadowrocket / v2rayN：所有 .cn 顶级域名直接直连，避免企业/政务/小众站点未进 geosite-cn 时误走代理
+      {
+        'domain_suffix': ['cn'],
+        'outbound': 'DIRECT',
+      },
       {'rule_set': 'geosite-cn', 'outbound': 'DIRECT'},
-      // 系统代理入站仅携带域名时，先通过国内 DNS 解析出真实 IP 再交给 geoip-cn 判定，避免未收录的国内查 IP/小众网站误走代理
+      // 系统代理入站仅携带域名时，先通过国内 DNS 解析出真实 IP 再交给 geoip-cn 与私网 IP 规则判定
       {'inbound': ['mixed-in'], 'action': 'resolve', 'server': 'dns-direct'},
+      {'ip_cidr': _privateIpCidrs, 'outbound': 'DIRECT'},
       {'rule_set': 'geoip-cn', 'outbound': 'DIRECT'},
       // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
       {'protocol': 'quic', 'action': 'reject'},
