@@ -24,7 +24,7 @@ class SettingsPage extends ConsumerWidget {
     final isBeginner = appState.userExperienceMode == UserExperienceMode.beginner;
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
           alignment: WrapAlignment.spaceBetween,

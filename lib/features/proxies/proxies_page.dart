@@ -92,7 +92,7 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
           ];
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 顶部标题与核心快捷操作栏
         Wrap(
@@ -222,7 +222,7 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
           borderRadius: 18,
           padding: const EdgeInsets.all(14),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
                 spacing: 12,
@@ -358,12 +358,19 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
               final int columns = constraints.maxWidth >= 1120
                   ? 3
                   : (constraints.maxWidth >= 640 ? 2 : 1);
-              final double cardWidth = (constraints.maxWidth - (columns - 1) * 12) / columns;
 
-              return Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: filteredNodes.map((node) {
+              return GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: filteredNodes.length,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: isBeginner ? 76 : 84,
+                ),
+                itemBuilder: (context, index) {
+                  final node = filteredNodes[index];
                   final autoMatched = appState.autoSelectLowestLatency &&
                       appState.autoSelectedOutboundTag != null &&
                       nodeTagMap[node.id] == appState.autoSelectedOutboundTag;
@@ -371,31 +378,28 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                       (!appState.autoSelectLowestLatency && node.id == appState.selectedNodeId) ||
                           autoMatched;
 
-                  return SizedBox(
-                    width: cardWidth,
-                    child: _NodeCard(
+                  return _NodeCard(
+                    palette: palette,
+                    node: node,
+                    selected: selected,
+                    autoMatched: autoMatched,
+                    isBeginner: isBeginner,
+                    onTap: () {
+                      final wasAuto = appState.autoSelectLowestLatency;
+                      ctrl.selectNode(node.id);
+                      widget.onShowToast(
+                        wasAuto ? '已切换为手动线路：${node.name}' : '已切换至节点：${node.name}',
+                      );
+                    },
+                    onEdit: () => NodeEditorDialog.show(
+                      context,
                       palette: palette,
-                      node: node,
-                      selected: selected,
-                      autoMatched: autoMatched,
-                      isBeginner: isBeginner,
-                      onTap: () {
-                        final wasAuto = appState.autoSelectLowestLatency;
-                        ctrl.selectNode(node.id);
-                        widget.onShowToast(
-                          wasAuto ? '已切换为手动线路：${node.name}' : '已切换至节点：${node.name}',
-                        );
-                      },
-                      onEdit: () => NodeEditorDialog.show(
-                        context,
-                        palette: palette,
-                        editingNode: node,
-                        onShowToast: widget.onShowToast,
-                      ),
-                      onDelete: () => _confirmDeleteNode(context, node),
+                      editingNode: node,
+                      onShowToast: widget.onShowToast,
                     ),
+                    onDelete: () => _confirmDeleteNode(context, node),
                   );
-                }).toList(),
+                },
               );
             },
           ),
@@ -520,6 +524,7 @@ class _NodeCard extends StatelessWidget {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Row(
                   children: [
@@ -555,22 +560,22 @@ class _NodeCard extends StatelessWidget {
                     ],
                   ],
                 ),
-                const SizedBox(height: 5),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                const SizedBox(height: 6),
+                Row(
                   children: [
-                    Text(
-                      isBeginner ? node.regionDisplayName : '${node.regionDisplayName} · ${node.server}:${node.serverPort}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontFamily: isBeginner ? null : 'monospace',
-                        color: palette.textMuted,
+                    Flexible(
+                      child: Text(
+                        isBeginner ? node.regionDisplayName : '${node.regionDisplayName} · ${node.server}:${node.serverPort}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: isBeginner ? null : 'monospace',
+                          color: palette.textMuted,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 6),
                     ProtocolPill(badge: node.protocolBadge),
                   ],
                 ),
@@ -580,6 +585,7 @@ class _NodeCard extends StatelessWidget {
           const SizedBox(width: 8),
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
               SignalLatencyBadge(latencyMs: node.latencyMs, palette: palette),
