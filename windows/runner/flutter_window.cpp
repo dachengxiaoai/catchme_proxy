@@ -752,6 +752,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_GETMINMAXINFO: {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+      HDC screen_dc = GetDC(hwnd);
+      const int dpi = screen_dc ? GetDeviceCaps(screen_dc, LOGPIXELSX) : 96;
+      if (screen_dc) ReleaseDC(hwnd, screen_dc);
+      mmi->ptMinTrackSize.x = MulDiv(440, dpi, 96);
+      mmi->ptMinTrackSize.y = MulDiv(560, dpi, 96);
+      return 0;
+    }
     case WM_CLOSE:
       if (!allow_close_ && window_channel_) {
         window_channel_->InvokeMethod("onCloseRequested", nullptr);

@@ -231,7 +231,7 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                 alignment: WrapAlignment.spaceBetween,
                 children: [
                   ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 220, maxWidth: 360),
+                    constraints: const BoxConstraints(minWidth: 180, maxWidth: 360),
                     child: TextField(
                       controller: _searchCtrl,
                       onChanged: (_) => setState(() {}),
@@ -355,9 +355,9 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
         else
           LayoutBuilder(
             builder: (context, constraints) {
-              final int columns = constraints.maxWidth >= 1120
+              final int columns = constraints.maxWidth >= 1040
                   ? 3
-                  : (constraints.maxWidth >= 640 ? 2 : 1);
+                  : (constraints.maxWidth >= 680 ? 2 : 1);
 
               return GridView.builder(
                 shrinkWrap: true,

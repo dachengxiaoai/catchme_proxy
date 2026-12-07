@@ -294,22 +294,32 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final isDesktop = constraints.maxWidth >= 760;
+              final isDesktop = constraints.maxWidth >= 860;
+              final double sidebarWidth = constraints.maxWidth >= 1080 ? 244 : 224;
+              final double contentPadding = constraints.maxWidth >= 1120 ? 28 : 20;
 
               if (isDesktop) {
                 return Row(
                   children: [
-                    // 左侧桌面端毛玻璃导航栏
+                    // 左侧桌面端毛玻璃导航栏（垂直空间不足时自动滚动，避免溢出变形）
                     Container(
-                      width: 244,
-                      padding: const EdgeInsets.all(18),
+                      width: sidebarWidth,
                       decoration: BoxDecoration(
                         color: palette.bgPrimary.withValues(alpha: 0.72),
                         border: Border(right: BorderSide(color: palette.borderSubtle)),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
+                      child: LayoutBuilder(
+                        builder: (context, sideConstraints) {
+                          return SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minHeight: (sideConstraints.maxHeight - 32).clamp(0.0, double.infinity),
+                              ),
+                              child: IntrinsicHeight(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
                           Row(
                             children: [
                               Container(
@@ -534,12 +544,23 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                           ),
                         ],
                       ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                    // 右侧主内容滚动区
+                    // 右侧主内容滚动区（超宽屏居中限宽，保持黄金比例不拉扁）
                     Expanded(
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(26),
-                        child: activePage,
+                        padding: EdgeInsets.all(contentPadding),
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1240),
+                            child: activePage,
+                          ),
+                        ),
                       ),
                     ),
                   ],

@@ -33,7 +33,7 @@ class DashboardPage extends ConsumerWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 780;
+        final isWide = constraints.maxWidth >= 840;
 
         final heroPanel = GlassCard(
           palette: palette,
@@ -328,61 +328,90 @@ class DashboardPage extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: _MetricMiniTile(
-                            palette: palette,
-                            dotColor: palette.accentPrimary,
-                            title: '实时下行',
-                            value: _formatSpeed(appState.connected ? appState.downSpeedKB : 0),
-                            valueColor: palette.accentPrimary,
+                  LayoutBuilder(
+                    builder: (context, metricConstraints) {
+                      final downTile = _MetricMiniTile(
+                        palette: palette,
+                        dotColor: palette.accentPrimary,
+                        title: '实时下行',
+                        value: _formatSpeed(appState.connected ? appState.downSpeedKB : 0),
+                        valueColor: palette.accentPrimary,
+                      );
+                      final upTile = _MetricMiniTile(
+                        palette: palette,
+                        dotColor: palette.success,
+                        title: '实时上行',
+                        value: _formatSpeed(appState.connected ? appState.upSpeedKB : 0),
+                        valueColor: palette.success,
+                      );
+                      final latencyTile = _LiveLatencyMetricTile(
+                        palette: palette,
+                        connected: appState.connected,
+                        latencyMs: appState.liveLatencyMs,
+                        probing: appState.liveLatencyProbing,
+                        tcpOnly: appState.liveLatencyTcpOnly,
+                        history: appState.liveLatencyHistory,
+                        onTap: () async {
+                          if (!appState.connected) return;
+                          final delay = await ctrl.refreshLiveLatency(force: true);
+                          if (delay > 0) {
+                            final isTcp = ref.read(appControllerProvider).liveLatencyTcpOnly;
+                            onShowToast(isTcp ? '服务器 TCP 握手正常 ($delay ms)，出口网页暂未响应' : '实时延迟：$delay ms');
+                          } else {
+                            onShowToast('当前线路暂未响应，建议检查节点或切换其他线路');
+                          }
+                        },
+                      );
+                      final sessionTile = _MetricMiniTile(
+                        palette: palette,
+                        title: '本次消耗',
+                        value: '${appState.sessionTotalGB.toStringAsFixed(2)} GB',
+                        valueColor: palette.textPrimary,
+                      );
+
+                      if (metricConstraints.maxWidth >= 500) {
+                        return IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(child: downTile),
+                              const SizedBox(width: 8),
+                              Expanded(child: upTile),
+                              const SizedBox(width: 8),
+                              Expanded(child: latencyTile),
+                              const SizedBox(width: 8),
+                              Expanded(child: sessionTile),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _MetricMiniTile(
-                            palette: palette,
-                            dotColor: palette.success,
-                            title: '实时上行',
-                            value: _formatSpeed(appState.connected ? appState.upSpeedKB : 0),
-                            valueColor: palette.success,
+                        );
+                      }
+
+                      return Column(
+                        children: [
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: downTile),
+                                const SizedBox(width: 8),
+                                Expanded(child: upTile),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _LiveLatencyMetricTile(
-                            palette: palette,
-                            connected: appState.connected,
-                            latencyMs: appState.liveLatencyMs,
-                            probing: appState.liveLatencyProbing,
-                            tcpOnly: appState.liveLatencyTcpOnly,
-                            history: appState.liveLatencyHistory,
-                            onTap: () async {
-                              if (!appState.connected) return;
-                              final delay = await ctrl.refreshLiveLatency(force: true);
-                              if (delay > 0) {
-                                final isTcp = ref.read(appControllerProvider).liveLatencyTcpOnly;
-                                onShowToast(isTcp ? '服务器 TCP 握手正常 ($delay ms)，出口网页暂未响应' : '实时延迟：$delay ms');
-                              } else {
-                                onShowToast('当前线路暂未响应，建议检查节点或切换其他线路');
-                              }
-                            },
+                          const SizedBox(height: 8),
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: latencyTile),
+                                const SizedBox(width: 8),
+                                Expanded(child: sessionTile),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _MetricMiniTile(
-                            palette: palette,
-                            title: '本次消耗',
-                            value: '${appState.sessionTotalGB.toStringAsFixed(2)} GB',
-                            valueColor: palette.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 14),
                   BezierTrafficChart(
