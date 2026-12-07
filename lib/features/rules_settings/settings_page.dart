@@ -224,12 +224,12 @@ class SettingsPage extends ConsumerWidget {
               Divider(height: 1, color: palette.borderSubtle),
               _SettingSwitchRow(
                 palette: palette,
-                title: '菜单栏实时上下行速率显示 (macOS)',
-                subtitle: '在 macOS 顶部菜单栏实时展示当前上下行网速，关闭窗口后程序将保留在后台托盘运行',
+                title: '后台实时上下行速率显示 (Windows / macOS)',
+                subtitle: 'Windows 最小化到后台时显示可拖拽悬浮网速条与托盘提示，macOS 在顶部菜单栏实时展示上下行网速',
                 value: appState.showTraySpeed,
                 onChanged: (v) {
                   ctrl.updateShowTraySpeed(v);
-                  onShowToast(v ? '已开启菜单栏实时速率显示' : '已关闭菜单栏实时速率显示');
+                  onShowToast(v ? '已开启后台实时速率显示' : '已关闭后台实时速率显示');
                 },
               ),
               Divider(height: 1, color: palette.borderSubtle),

@@ -204,6 +204,16 @@ class DashboardPage extends ConsumerWidget {
                     value: appState.routingMode,
                     items: RoutingMode.values,
                     labelBuilder: (m) => m.label,
+                    iconBuilder: (m) => switch (m) {
+                      RoutingMode.rule => Icons.alt_route_rounded,
+                      RoutingMode.global => Icons.public_rounded,
+                      RoutingMode.direct => Icons.near_me_rounded,
+                    },
+                    colorBuilder: (m) => switch (m) {
+                      RoutingMode.rule => const Color(0xFF10B981),
+                      RoutingMode.global => const Color(0xFF3B82F6),
+                      RoutingMode.direct => const Color(0xFFF59E0B),
+                    },
                     onChanged: (m) {
                       ctrl.setRoutingMode(m);
                       onShowToast('路由策略已切换：${m.label}（${m.subtitle}）');
@@ -233,6 +243,14 @@ class DashboardPage extends ConsumerWidget {
                     value: appState.inboundMode,
                     items: InboundMode.values,
                     labelBuilder: (m) => m.label,
+                    iconBuilder: (m) => switch (m) {
+                      InboundMode.systemProxy => Icons.lan_rounded,
+                      InboundMode.tun => Icons.vpn_lock_rounded,
+                    },
+                    colorBuilder: (m) => switch (m) {
+                      InboundMode.systemProxy => const Color(0xFF06B6D4),
+                      InboundMode.tun => const Color(0xFF8B5CF6),
+                    },
                     onChanged: (m) async {
                       final msg = await ctrl.setInboundMode(m);
                       onShowToast(msg);
@@ -458,6 +476,8 @@ class _SegmentedPillBar<T> extends StatelessWidget {
   final T value;
   final List<T> items;
   final String Function(T) labelBuilder;
+  final IconData Function(T)? iconBuilder;
+  final Color Function(T)? colorBuilder;
   final ValueChanged<T> onChanged;
 
   const _SegmentedPillBar({
@@ -465,6 +485,8 @@ class _SegmentedPillBar<T> extends StatelessWidget {
     required this.value,
     required this.items,
     required this.labelBuilder,
+    this.iconBuilder,
+    this.colorBuilder,
     required this.onChanged,
   });
 
@@ -480,6 +502,20 @@ class _SegmentedPillBar<T> extends StatelessWidget {
       child: Row(
         children: items.map((item) {
           final selected = item == value;
+          final modeColor = colorBuilder?.call(item);
+          final modeIcon = iconBuilder?.call(item);
+          final Gradient? activeGradient = selected
+              ? (modeColor != null
+                  ? LinearGradient(
+                      colors: [
+                        modeColor,
+                        modeColor.withValues(alpha: 0.78),
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    )
+                  : palette.brandGradient)
+              : null;
           return Expanded(
             child: GestureDetector(
               onTap: () => onChanged(item),
@@ -489,19 +525,34 @@ class _SegmentedPillBar<T> extends StatelessWidget {
                   duration: const Duration(milliseconds: 200),
                   padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
                   decoration: BoxDecoration(
-                    gradient: selected ? palette.brandGradient : null,
+                    gradient: activeGradient,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Text(
-                    labelBuilder(item),
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected ? Colors.white : palette.textMuted,
-                    ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (modeIcon != null) ...[
+                        Icon(
+                          modeIcon,
+                          size: 14,
+                          color: selected ? Colors.white : (modeColor ?? palette.textMuted),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      Flexible(
+                        child: Text(
+                          labelBuilder(item),
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected ? Colors.white : palette.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

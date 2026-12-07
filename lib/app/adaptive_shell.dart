@@ -202,11 +202,31 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
     );
   }
 
+  Color _resolveModeColor(ProxyAppState appState) {
+    if (!appState.connected) return const Color(0xFF64748B);
+    return switch (appState.routingMode) {
+      RoutingMode.rule => const Color(0xFF10B981),
+      RoutingMode.global => const Color(0xFF3B82F6),
+      RoutingMode.direct => const Color(0xFFF59E0B),
+    };
+  }
+
+  IconData _resolveModeIcon(ProxyAppState appState) {
+    if (!appState.connected) return Icons.pause_circle_outline_rounded;
+    return switch (appState.routingMode) {
+      RoutingMode.rule => Icons.alt_route_rounded,
+      RoutingMode.global => Icons.public_rounded,
+      RoutingMode.direct => Icons.near_me_rounded,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
     final palette = SkinPalette.of(appState.skin);
+    final modeColor = _resolveModeColor(appState);
+    final modeIcon = _resolveModeIcon(appState);
 
     final navDestinations = [
       (Icons.bolt_rounded, '加速仪表盘', '加速'),
@@ -277,10 +297,24 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                 width: 38,
                                 height: 38,
                                 decoration: BoxDecoration(
-                                  gradient: palette.brandGradient,
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      modeColor,
+                                      modeColor.withValues(alpha: 0.72),
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  ),
                                   borderRadius: BorderRadius.circular(12),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: modeColor.withValues(alpha: 0.35),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
                                 ),
-                                child: const Icon(Icons.bolt_rounded, color: Colors.white, size: 22),
+                                child: Icon(modeIcon, color: Colors.white, size: 21),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -304,7 +338,54 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 22),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: modeColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: modeColor.withValues(alpha: 0.38)),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(modeIcon, size: 15, color: modeColor),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    appState.connected ? appState.routingMode.label : '待命未连接',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: modeColor,
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: (appState.inboundMode == InboundMode.tun
+                                            ? const Color(0xFF8B5CF6)
+                                            : const Color(0xFF06B6D4))
+                                        .withValues(alpha: 0.18),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    appState.inboundMode == InboundMode.tun ? 'TUN' : '代理',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: appState.inboundMode == InboundMode.tun
+                                          ? const Color(0xFF8B5CF6)
+                                          : const Color(0xFF06B6D4),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
                           ...List.generate(navDestinations.length, (i) {
                             final item = navDestinations[i];
                             final selected = safeIdx == i;
@@ -458,23 +539,17 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                               decoration: BoxDecoration(
                                 color: Colors.black.withValues(alpha: 0.78),
                                 borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: modeColor.withValues(alpha: 0.45)),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: appState.connected ? const Color(0xFF10B981) : Colors.grey,
-                                    ),
-                                  ),
+                                  Icon(modeIcon, size: 13, color: modeColor),
                                   const SizedBox(width: 6),
                                   Text(
                                     appState.connected
-                                        ? 'VPN · ${(appState.downSpeedKB / 1024).toStringAsFixed(1)} MB/s'
-                                        : 'VPN 待命',
+                                        ? '${appState.routingMode == RoutingMode.global ? '全局' : (appState.routingMode == RoutingMode.direct ? '直连' : '规则')} · ${(appState.downSpeedKB / 1024).toStringAsFixed(1)} MB/s'
+                                        : '待命未连接',
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 11,

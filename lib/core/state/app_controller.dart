@@ -296,8 +296,8 @@ class AppController extends Notifier<ProxyAppState> {
   DateTime? _lastWakeRecoveryAt;
   bool _recoveringFromWake = false;
 
-  void _pushMacOsTraySpeed({bool force = false}) {
-    if (!Platform.isMacOS) return;
+  void _pushDesktopTrayState({bool force = false}) {
+    if (!Platform.isMacOS && !Platform.isWindows) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (!force && nowMs - _lastTraySpeedPushMs < 800) return;
     _lastTraySpeedPushMs = nowMs;
@@ -308,6 +308,8 @@ class AppController extends Notifier<ProxyAppState> {
             'showSpeed': state.showTraySpeed,
             'downKB': state.connected ? state.downSpeedKB : 0.0,
             'upKB': state.connected ? state.upSpeedKB : 0.0,
+            'routingMode': state.routingMode.name,
+            'inboundMode': state.inboundMode.name,
           })
           .then<void>((_) {}, onError: (_) {}),
     );
@@ -566,7 +568,7 @@ class AppController extends Notifier<ProxyAppState> {
       } else if (skin != null) {
         state = state.copyWith(skin: skin);
       }
-      _pushMacOsTraySpeed(force: true);
+      _pushDesktopTrayState(force: true);
     } catch (_) {}
   }
 
@@ -660,7 +662,7 @@ class AppController extends Notifier<ProxyAppState> {
         clearAutoSelectedTag: true,
         statusBannerMessage: '已安全断开代理并还原系统网络',
       );
-      _pushMacOsTraySpeed(force: true);
+      _pushDesktopTrayState(force: true);
       return '已安全断开代理并还原系统网络';
     }
 
@@ -721,7 +723,7 @@ class AppController extends Notifier<ProxyAppState> {
     );
     _consecutiveLiveLatencyFailures = 0;
     _startTelemetryLoop(useRealClashWs: res.runningRealCore);
-    _pushMacOsTraySpeed(force: true);
+    _pushDesktopTrayState(force: true);
     return finalMessage;
   }
 
@@ -792,7 +794,7 @@ class AppController extends Notifier<ProxyAppState> {
       upHistory: newUpHist,
       nodes: updatedNodes,
     );
-    _pushMacOsTraySpeed();
+    _pushDesktopTrayState();
   }
 
   void _stopTelemetryLoop() {
@@ -854,7 +856,7 @@ class AppController extends Notifier<ProxyAppState> {
         );
         _consecutiveLiveLatencyFailures = 0;
         _startTelemetryLoop(useRealClashWs: res.runningRealCore);
-        _pushMacOsTraySpeed(force: true);
+        _pushDesktopTrayState(force: true);
       } else {
         state = state.copyWith(
           statusBannerMessage: '系统唤醒自动恢复失败：${res.message}',
@@ -869,6 +871,7 @@ class AppController extends Notifier<ProxyAppState> {
   Future<void> setRoutingMode(RoutingMode mode) async {
     state = state.copyWith(routingMode: mode);
     unawaited(_persistState());
+    _pushDesktopTrayState(force: true);
     if (state.connected && state.runningRealCore) {
       await _clashApi.updateRoutingMode(mode);
       await _clashApi.closeAllConnections();
@@ -890,9 +893,11 @@ class AppController extends Notifier<ProxyAppState> {
         await toggleConnection();
       }
       await _persistState();
+      _pushDesktopTrayState(force: true);
       return msg;
     }
     await _persistState();
+    _pushDesktopTrayState(force: true);
     return '已切换为 ${mode.label}';
   }
 
@@ -1843,7 +1848,7 @@ class AppController extends Notifier<ProxyAppState> {
   void updateShowTraySpeed(bool enabled) {
     state = state.copyWith(showTraySpeed: enabled);
     unawaited(_persistState());
-    _pushMacOsTraySpeed(force: true);
+    _pushDesktopTrayState(force: true);
   }
 
   void skipUpdateVersion(String version) {

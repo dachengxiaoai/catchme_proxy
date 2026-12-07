@@ -76,12 +76,16 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
         let showSpeed = args?["showSpeed"] as? Bool ?? true
         let downKB = (args?["downKB"] as? NSNumber)?.doubleValue ?? 0.0
         let upKB = (args?["upKB"] as? NSNumber)?.doubleValue ?? 0.0
+        let routingMode = args?["routingMode"] as? String ?? "rule"
+        let inboundMode = args?["inboundMode"] as? String ?? "systemProxy"
         DispatchQueue.main.async {
           self.applyTraySpeed(
             connected: connected,
             showSpeed: showSpeed,
             downKB: downKB,
-            upKB: upKB
+            upKB: upKB,
+            routingMode: routingMode,
+            inboundMode: inboundMode
           )
           result(true)
         }
@@ -147,9 +151,51 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     self.statusItem = item
   }
 
-  private func applyTraySpeed(connected: Bool, showSpeed: Bool, downKB: Double, upKB: Double) {
-    statusMenuItem?.title = connected ? "你追我呀 Proxy · 已连接" : "你追我呀 Proxy · 待命"
+  private func applyTraySpeed(
+    connected: Bool,
+    showSpeed: Bool,
+    downKB: Double,
+    upKB: Double,
+    routingMode: String,
+    inboundMode: String
+  ) {
+    let modeLabel: String
+    let symbolName: String
+    let modeColor: NSColor
+    if !connected {
+      modeLabel = "待命"
+      symbolName = "bolt.slash.fill"
+      modeColor = NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 1.0)
+    } else if routingMode == "global" {
+      modeLabel = "全局代理"
+      symbolName = "globe"
+      modeColor = NSColor(srgbRed: 0.23, green: 0.51, blue: 0.96, alpha: 1.0)
+    } else if routingMode == "direct" {
+      modeLabel = "全局直连"
+      symbolName = "arrow.right.circle.fill"
+      modeColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
+    } else {
+      modeLabel = "智能规则"
+      symbolName = "bolt.fill"
+      modeColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 1.0)
+    }
+    let engineSuffix = connected ? (inboundMode == "tun" ? " · TUN" : " · 系统代理") : ""
+    statusMenuItem?.title = "你追我呀 Proxy · \(modeLabel)\(engineSuffix)"
+
     guard let button = statusItem?.button else { return }
+    if #available(macOS 11.0, *),
+       var img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CatchMe Proxy") {
+      if #available(macOS 12.0, *), connected {
+        let config = NSImage.SymbolConfiguration(paletteColors: [modeColor])
+        if let colored = img.withSymbolConfiguration(config) {
+          img = colored
+        }
+        img.isTemplate = false
+      } else {
+        img.isTemplate = true
+      }
+      button.image = img
+    }
 
     if connected && showSpeed {
       let text = " ↓\(formatCompactSpeed(downKB)) ↑\(formatCompactSpeed(upKB))"
