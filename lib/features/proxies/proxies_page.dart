@@ -24,7 +24,8 @@ class ProxiesPage extends ConsumerStatefulWidget {
 
 class _ProxiesPageState extends ConsumerState<ProxiesPage> {
   final TextEditingController _searchCtrl = TextEditingController();
-  String _filterScope = 'all'; // 'all' | 'local' | 'sub' | 'alive'
+  String _filterScope = 'all'; // 'all' | 'alive' | 'sub' | 'local'
+  String _selectedRegion = 'ALL';
 
   @override
   void dispose() {
@@ -40,10 +41,26 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     final palette = widget.palette;
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final isBeginner = appState.userExperienceMode == UserExperienceMode.beginner;
     final nodeTagMap = SingBoxConfigCompiler.buildUniqueTagMap(appState.realNodes);
+
+    // 统计各地区数量与名称，用于地区快捷筛选栏
+    final Map<String, ({String name, int count})> regionStats = {};
+    int aliveCount = 0;
+    for (final n in appState.nodes) {
+      if (n.latencyMs > 0) aliveCount++;
+      final code = n.regionCode.isNotEmpty ? n.regionCode : 'OTHER';
+      final prev = regionStats[code];
+      regionStats[code] = (name: n.regionDisplayName, count: (prev?.count ?? 0) + 1);
+    }
+    final activeRegion = (_selectedRegion != 'ALL' && regionStats.containsKey(_selectedRegion))
+        ? _selectedRegion
+        : 'ALL';
 
     final query = _searchCtrl.text.trim().toLowerCase();
     final List<ProxyNode> filteredNodes = appState.nodes.where((n) {
+      final code = n.regionCode.isNotEmpty ? n.regionCode : 'OTHER';
+      if (activeRegion != 'ALL' && code != activeRegion) return false;
       if (_filterScope == 'local' && !_isLocalNode(n)) return false;
       if (_filterScope == 'sub' && _isLocalNode(n)) return false;
       if (_filterScope == 'alive' && n.latencyMs <= 0) return false;
@@ -62,23 +79,22 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
       });
     }
 
-    const groups = [
-      ('auto', 'URL-Test 自动选优', '最低延迟'),
-      ('manual', '手动指定出口', '全节点池'),
-      ('ai', 'OpenAI / Claude 组', '原生IP'),
-      ('stream', '流媒体 4K 解锁组', 'NF/Disney+'),
-    ];
-
-    const filters = [
-      ('all', '全部节点'),
-      ('local', '自建节点'),
-      ('sub', '订阅节点'),
-      ('alive', '仅看已通'),
-    ];
+    final filters = isBeginner
+        ? const [
+            ('all', '全部'),
+            ('alive', '仅看可用'),
+          ]
+        : const [
+            ('all', '全部'),
+            ('alive', '仅看已通'),
+            ('sub', '订阅节点'),
+            ('local', '自建节点'),
+          ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // 顶部标题与核心快捷操作栏
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -88,17 +104,41 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '全协议节点矩阵 (${filteredNodes.length}/${appState.nodes.length})',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: palette.textPrimary,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      isBeginner ? '节点选择' : '全协议节点矩阵',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: palette.success.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: palette.success.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        '可用 $aliveCount / 共 ${appState.nodes.length}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: palette.success,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '支持全协议节点与链式代理的增删改查、实时筛选及 URL-Test 真连接测速',
+                  isBeginner
+                      ? '点击任意节点即可立即切换；也可一键测速后按延迟挑最快线路'
+                      : '按地区快速定位、真连接 URL-Test 测速与单节点热切换',
                   style: TextStyle(fontSize: 12, color: palette.textMuted),
                 ),
               ],
@@ -107,31 +147,42 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton.icon(
-                  onPressed: () => NodeEditorDialog.show(
-                    context,
-                    palette: palette,
-                    onShowToast: widget.onShowToast,
+                if (!isBeginner)
+                  OutlinedButton.icon(
+                    onPressed: () => NodeEditorDialog.show(
+                      context,
+                      palette: palette,
+                      onShowToast: widget.onShowToast,
+                    ),
+                    icon: Icon(Icons.add_rounded, size: 16, color: palette.accentPrimary),
+                    label: Text(
+                      '新增节点',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.accentPrimary),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: palette.borderStrong),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
                   ),
-                  icon: Icon(Icons.add_rounded, size: 16, color: palette.accentPrimary),
-                  label: Text(
-                    '新增节点',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.accentPrimary),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(color: palette.borderStrong),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
                 OutlinedButton.icon(
                   onPressed: ctrl.toggleSortByLatency,
-                  icon: Icon(Icons.swap_vert_rounded, size: 16, color: palette.textPrimary),
+                  icon: Icon(
+                    Icons.swap_vert_rounded,
+                    size: 16,
+                    color: appState.sortByLatency ? palette.accentPrimary : palette.textPrimary,
+                  ),
                   label: Text(
-                    appState.sortByLatency ? '按延迟排序中' : '延迟排序',
-                    style: TextStyle(fontSize: 12, color: palette.textPrimary),
+                    appState.sortByLatency ? '已按延迟排序' : '按延迟排序',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: appState.sortByLatency ? FontWeight.w700 : FontWeight.w500,
+                      color: appState.sortByLatency ? palette.accentPrimary : palette.textPrimary,
+                    ),
                   ),
                   style: OutlinedButton.styleFrom(
-                    side: BorderSide(color: palette.borderSubtle),
+                    side: BorderSide(
+                      color: appState.sortByLatency ? palette.accentPrimary : palette.borderSubtle,
+                    ),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
@@ -144,13 +195,13 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                     onPressed: appState.testingLatency
                         ? null
                         : () async {
-                            widget.onShowToast('正在并发执行节点与链式代理真连接测速...');
+                            widget.onShowToast('正在并发测速，请稍候...');
                             await ctrl.runUrlLatencyTests();
-                            widget.onShowToast('全部节点与链式代理延迟刷新完成');
+                            widget.onShowToast('全部节点延迟已刷新');
                           },
                     icon: const Icon(Icons.radar_rounded, size: 16, color: Colors.white),
                     label: Text(
-                      appState.testingLatency ? '并发测速中...' : 'URL-Test 真连接测速',
+                      appState.testingLatency ? '测速中...' : '一键测速',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -165,136 +216,108 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
           ],
         ),
         const SizedBox(height: 14),
-        // 策略组横向胶囊条
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: groups.map((g) {
-              final active = appState.selectedGroup == g.$1;
-              return Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: GestureDetector(
-                  onTap: () async {
-                    final msg = await ctrl.setSelectedGroup(g.$1);
-                    if (g.$1 == 'auto' || g.$1 == 'manual') {
-                      widget.onShowToast(msg);
-                    }
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    decoration: BoxDecoration(
-                      gradient: active ? palette.brandGradient : null,
-                      color: active ? null : palette.surfaceGlass,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: active ? Colors.transparent : palette.borderSubtle,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Text(
-                          g.$2,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: active ? Colors.white : palette.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: active ? 0.2 : 0.08),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            g.$3,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              color: active ? Colors.white : palette.textMuted,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 搜索栏 + 筛选胶囊条
+        // 统一搜索、范围筛选与地区快捷过滤卡片
         GlassCard(
           palette: palette,
           borderRadius: 18,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 220, maxWidth: 360),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (_) => setState(() {}),
-                  style: TextStyle(fontSize: 12, color: palette.textPrimary),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    prefixIcon: Icon(Icons.search_rounded, size: 17, color: palette.textMuted),
-                    suffixIcon: query.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: Icon(Icons.clear_rounded, size: 15, color: palette.textMuted),
-                            onPressed: () => setState(() => _searchCtrl.clear()),
-                          ),
-                    hintText: '搜索节点名称、IP/域名、地区或协议...',
-                    hintStyle: TextStyle(fontSize: 12, color: palette.textMuted),
-                    filled: true,
-                    fillColor: palette.bgPrimary,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: palette.borderSubtle),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: palette.accentPrimary),
-                    ),
-                  ),
-                ),
-              ),
               Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: filters.map((f) {
-                  final active = _filterScope == f.$1;
-                  return GestureDetector(
-                    onTap: () => setState(() => _filterScope = f.$1),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                      decoration: BoxDecoration(
-                        gradient: active ? palette.brandGradient : null,
-                        color: active ? null : palette.bgPrimary,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: active ? Colors.transparent : palette.borderSubtle),
-                      ),
-                      child: Text(
-                        f.$2,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                          color: active ? Colors.white : palette.textMuted,
+                spacing: 12,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 220, maxWidth: 360),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onChanged: (_) => setState(() {}),
+                      style: TextStyle(fontSize: 12, color: palette.textPrimary),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search_rounded, size: 17, color: palette.textMuted),
+                        suffixIcon: query.isEmpty
+                            ? null
+                            : IconButton(
+                                icon: Icon(Icons.clear_rounded, size: 15, color: palette.textMuted),
+                                onPressed: () => setState(() => _searchCtrl.clear()),
+                              ),
+                        hintText: isBeginner ? '搜索地区或节点名称（如 香港 / 日本）...' : '搜索节点名称、IP/域名、地区或协议...',
+                        hintStyle: TextStyle(fontSize: 12, color: palette.textMuted),
+                        filled: true,
+                        fillColor: palette.bgPrimary,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: palette.borderSubtle),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: palette.accentPrimary),
                         ),
                       ),
                     ),
-                  );
-                }).toList(),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: filters.map((f) {
+                      final active = _filterScope == f.$1;
+                      return GestureDetector(
+                        onTap: () => setState(() => _filterScope = f.$1),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              gradient: active ? palette.brandGradient : null,
+                              color: active ? null : palette.bgPrimary,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: active ? Colors.transparent : palette.borderSubtle),
+                            ),
+                            child: Text(
+                              f.$2,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                color: active ? Colors.white : palette.textMuted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
               ),
+              if (regionStats.length > 1) ...[
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _RegionChip(
+                        palette: palette,
+                        label: '全部地区 (${appState.nodes.length})',
+                        active: activeRegion == 'ALL',
+                        onTap: () => setState(() => _selectedRegion = 'ALL'),
+                      ),
+                      ...regionStats.entries.map((entry) {
+                        return _RegionChip(
+                          palette: palette,
+                          label: '${entry.value.name} (${entry.value.count})',
+                          active: activeRegion == entry.key,
+                          onTap: () => setState(() => _selectedRegion = entry.key),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -303,29 +326,39 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
           palette: palette,
           onShowToast: widget.onShowToast,
         ),
-        const SizedBox(height: 14),
-        ChainProxySection(
-          palette: palette,
-          searchQuery: _searchCtrl.text,
-          onShowToast: widget.onShowToast,
-        ),
+        if (!isBeginner) ...[
+          const SizedBox(height: 14),
+          ChainProxySection(
+            palette: palette,
+            searchQuery: _searchCtrl.text,
+            onShowToast: widget.onShowToast,
+          ),
+        ],
         const SizedBox(height: 16),
         if (filteredNodes.isEmpty)
           GlassCard(
             palette: palette,
             padding: const EdgeInsets.all(28),
             child: Center(
-              child: Text(
-                '没有匹配的节点，请调整搜索关键字或筛选条件',
-                style: TextStyle(fontSize: 13, color: palette.textMuted),
+              child: Column(
+                children: [
+                  Icon(Icons.search_off_rounded, size: 32, color: palette.textMuted),
+                  const SizedBox(height: 8),
+                  Text(
+                    '没有匹配的节点，请清空搜索或切换地区筛选',
+                    style: TextStyle(fontSize: 13, color: palette.textMuted),
+                  ),
+                ],
               ),
             ),
           )
         else
           LayoutBuilder(
             builder: (context, constraints) {
-              final twoColumns = constraints.maxWidth >= 640;
-              final cardWidth = twoColumns ? (constraints.maxWidth - 12) / 2 : constraints.maxWidth;
+              final int columns = constraints.maxWidth >= 1120
+                  ? 3
+                  : (constraints.maxWidth >= 640 ? 2 : 1);
+              final double cardWidth = (constraints.maxWidth - (columns - 1) * 12) / columns;
 
               return Wrap(
                 spacing: 12,
@@ -334,139 +367,32 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
                   final autoMatched = appState.autoSelectLowestLatency &&
                       appState.autoSelectedOutboundTag != null &&
                       nodeTagMap[node.id] == appState.autoSelectedOutboundTag;
-                  final selected = (!appState.autoSelectLowestLatency && node.id == appState.selectedNodeId) ||
-                      autoMatched;
+                  final selected =
+                      (!appState.autoSelectLowestLatency && node.id == appState.selectedNodeId) ||
+                          autoMatched;
+
                   return SizedBox(
                     width: cardWidth,
-                    child: GlassCard(
+                    child: _NodeCard(
                       palette: palette,
-                      highlighted: selected,
-                      borderRadius: 20,
-                      padding: const EdgeInsets.all(14),
+                      node: node,
+                      selected: selected,
+                      autoMatched: autoMatched,
+                      isBeginner: isBeginner,
                       onTap: () {
                         final wasAuto = appState.autoSelectLowestLatency;
                         ctrl.selectNode(node.id);
                         widget.onShowToast(
-                          wasAuto ? '已切换为手动线路：${node.name}' : '已热切换至节点：${node.name}',
+                          wasAuto ? '已切换为手动线路：${node.name}' : '已切换至节点：${node.name}',
                         );
                       },
-                      child: Row(
-                        children: [
-                          RegionBadge(regionCode: node.regionCode),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  node.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                    color: palette.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${node.regionDisplayName} · ${node.server}:${node.serverPort}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                    color: palette.textMuted,
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    ProtocolPill(badge: node.protocolBadge),
-                                    if (autoMatched)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          gradient: palette.brandGradient,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: const Text(
-                                          '⚡ 自动优选',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w700,
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: palette.bgPrimary,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        '消耗 ${node.consumedMB.toStringAsFixed(1)} MB',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontFamily: 'monospace',
-                                          color: palette.textMuted,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              SignalLatencyBadge(latencyMs: node.latencyMs, palette: palette),
-                              const SizedBox(height: 4),
-                              Text(
-                                '倍率 ${node.multiplier} · 丢包 ${node.packetLossRate.toStringAsFixed(1)}%',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontFamily: 'monospace',
-                                  color: palette.textMuted,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: '编辑节点',
-                                    visualDensity: VisualDensity.compact,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    onPressed: () => NodeEditorDialog.show(
-                                      context,
-                                      palette: palette,
-                                      editingNode: node,
-                                      onShowToast: widget.onShowToast,
-                                    ),
-                                    icon: Icon(Icons.edit_outlined, size: 16, color: palette.textMuted),
-                                  ),
-                                  IconButton(
-                                    tooltip: '删除节点',
-                                    visualDensity: VisualDensity.compact,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                    onPressed: () => _confirmDeleteNode(context, node),
-                                    icon: Icon(Icons.delete_outline_rounded, size: 16, color: palette.danger),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ],
+                      onEdit: () => NodeEditorDialog.show(
+                        context,
+                        palette: palette,
+                        editingNode: node,
+                        onShowToast: widget.onShowToast,
                       ),
+                      onDelete: () => _confirmDeleteNode(context, node),
                     ),
                   );
                 }).toList(),
@@ -505,6 +431,198 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
             },
             style: ElevatedButton.styleFrom(backgroundColor: p.danger),
             child: const Text('确认删除', style: TextStyle(color: Colors.white, fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RegionChip extends StatelessWidget {
+  final SkinPalette palette;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _RegionChip({
+    required this.palette,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        onTap: onTap,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: active ? palette.accentPrimary.withValues(alpha: 0.16) : palette.bgPrimary,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: active ? palette.accentPrimary : palette.borderSubtle,
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? palette.accentPrimary : palette.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NodeCard extends StatelessWidget {
+  final SkinPalette palette;
+  final ProxyNode node;
+  final bool selected;
+  final bool autoMatched;
+  final bool isBeginner;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  const _NodeCard({
+    required this.palette,
+    required this.node,
+    required this.selected,
+    required this.autoMatched,
+    required this.isBeginner,
+    required this.onTap,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      palette: palette,
+      highlighted: selected,
+      borderRadius: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      onTap: onTap,
+      child: Row(
+        children: [
+          RegionBadge(regionCode: node.regionCode),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        node.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                    ),
+                    if (selected) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          gradient: palette.brandGradient,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          autoMatched ? '⚡ 自动优选' : '✓ 使用中',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      isBeginner ? node.regionDisplayName : '${node.regionDisplayName} · ${node.server}:${node.serverPort}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: isBeginner ? null : 'monospace',
+                        color: palette.textMuted,
+                      ),
+                    ),
+                    ProtocolPill(badge: node.protocolBadge),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SignalLatencyBadge(latencyMs: node.latencyMs, palette: palette),
+              if (!isBeginner) ...[
+                const SizedBox(height: 4),
+                PopupMenuButton<String>(
+                  tooltip: '节点操作',
+                  padding: EdgeInsets.zero,
+                  iconSize: 18,
+                  color: palette.surfaceSolid,
+                  icon: Icon(Icons.more_horiz_rounded, size: 18, color: palette.textMuted),
+                  onSelected: (action) {
+                    if (action == 'edit') {
+                      onEdit();
+                    } else if (action == 'delete') {
+                      onDelete();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_outlined, size: 16, color: palette.textPrimary),
+                          const SizedBox(width: 8),
+                          Text('编辑节点', style: TextStyle(fontSize: 12, color: palette.textPrimary)),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline_rounded, size: 16, color: palette.danger),
+                          const SizedBox(width: 8),
+                          Text('删除节点', style: TextStyle(fontSize: 12, color: palette.danger)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
           ),
         ],
       ),
