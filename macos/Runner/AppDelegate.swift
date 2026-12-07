@@ -7,6 +7,12 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
   private var windowChannel: FlutterMethodChannel?
   private var statusItem: NSStatusItem?
   private var statusMenuItem: NSMenuItem?
+  private var toggleConnMenuItem: NSMenuItem?
+  private var routingRuleItem: NSMenuItem?
+  private var routingGlobalItem: NSMenuItem?
+  private var routingDirectItem: NSMenuItem?
+  private var inboundProxyItem: NSMenuItem?
+  private var inboundTunItem: NSMenuItem?
   private var allowTerminate = false
   private var wakeObserverRegistered = false
 
@@ -141,6 +147,40 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     openItem.target = self
     menu.addItem(openItem)
 
+    let toggleItem = NSMenuItem(title: "开启代理连接", action: #selector(handleTrayToggleConnection), keyEquivalent: "")
+    toggleItem.target = self
+    self.toggleConnMenuItem = toggleItem
+    menu.addItem(toggleItem)
+
+    menu.addItem(NSMenuItem.separator())
+
+    let ruleItem = NSMenuItem(title: "智能规则分流", action: #selector(handleTrayRoutingRule), keyEquivalent: "")
+    ruleItem.target = self
+    self.routingRuleItem = ruleItem
+    menu.addItem(ruleItem)
+
+    let globalItem = NSMenuItem(title: "全局代理模式", action: #selector(handleTrayRoutingGlobal), keyEquivalent: "")
+    globalItem.target = self
+    self.routingGlobalItem = globalItem
+    menu.addItem(globalItem)
+
+    let directItem = NSMenuItem(title: "全局直连模式", action: #selector(handleTrayRoutingDirect), keyEquivalent: "")
+    directItem.target = self
+    self.routingDirectItem = directItem
+    menu.addItem(directItem)
+
+    menu.addItem(NSMenuItem.separator())
+
+    let proxyItem = NSMenuItem(title: "系统代理模式", action: #selector(handleTrayInboundProxy), keyEquivalent: "")
+    proxyItem.target = self
+    self.inboundProxyItem = proxyItem
+    menu.addItem(proxyItem)
+
+    let tunItem = NSMenuItem(title: "TUN 虚拟网卡模式", action: #selector(handleTrayInboundTun), keyEquivalent: "")
+    tunItem.target = self
+    self.inboundTunItem = tunItem
+    menu.addItem(tunItem)
+
     menu.addItem(NSMenuItem.separator())
 
     let exitItem = NSMenuItem(title: "完全退出（断开代理）", action: #selector(handleTrayExit), keyEquivalent: "q")
@@ -181,6 +221,12 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     }
     let engineSuffix = connected ? (inboundMode == "tun" ? " · TUN" : " · 系统代理") : ""
     statusMenuItem?.title = "你追我呀 Proxy · \(modeLabel)\(engineSuffix)"
+    toggleConnMenuItem?.title = connected ? "断开代理连接" : "开启代理连接"
+    routingRuleItem?.state = routingMode == "rule" ? .on : .off
+    routingGlobalItem?.state = routingMode == "global" ? .on : .off
+    routingDirectItem?.state = routingMode == "direct" ? .on : .off
+    inboundProxyItem?.state = inboundMode == "systemProxy" ? .on : .off
+    inboundTunItem?.state = inboundMode == "tun" ? .on : .off
 
     guard let button = statusItem?.button else { return }
     if #available(macOS 11.0, *),
@@ -229,6 +275,30 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
 
   @objc private func handleOpenMainWindow() {
     showMainWindow()
+  }
+
+  @objc private func handleTrayToggleConnection() {
+    windowChannel?.invokeMethod("onTrayToggleConnection", arguments: nil)
+  }
+
+  @objc private func handleTrayRoutingRule() {
+    windowChannel?.invokeMethod("onTraySetRoutingMode", arguments: "rule")
+  }
+
+  @objc private func handleTrayRoutingGlobal() {
+    windowChannel?.invokeMethod("onTraySetRoutingMode", arguments: "global")
+  }
+
+  @objc private func handleTrayRoutingDirect() {
+    windowChannel?.invokeMethod("onTraySetRoutingMode", arguments: "direct")
+  }
+
+  @objc private func handleTrayInboundProxy() {
+    windowChannel?.invokeMethod("onTraySetInboundMode", arguments: "systemProxy")
+  }
+
+  @objc private func handleTrayInboundTun() {
+    windowChannel?.invokeMethod("onTraySetInboundMode", arguments: "tun")
   }
 
   @objc private func handleTrayExit() {

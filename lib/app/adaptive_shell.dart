@@ -39,6 +39,20 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
         _showCloseChoiceDialog();
       } else if (call.method == 'onTrayExitRequested') {
         await _performFullExit();
+      } else if (call.method == 'onTrayToggleConnection') {
+        unawaited(ref.read(appControllerProvider.notifier).toggleConnection());
+      } else if (call.method == 'onTraySetRoutingMode') {
+        final modeName = call.arguments as String?;
+        final mode = RoutingMode.values.where((m) => m.name == modeName).firstOrNull;
+        if (mode != null) {
+          unawaited(ref.read(appControllerProvider.notifier).setRoutingMode(mode));
+        }
+      } else if (call.method == 'onTraySetInboundMode') {
+        final modeName = call.arguments as String?;
+        final mode = InboundMode.values.where((m) => m.name == modeName).firstOrNull;
+        if (mode != null) {
+          unawaited(ref.read(appControllerProvider.notifier).setInboundMode(mode));
+        }
       } else if (call.method == 'onSystemWake') {
         unawaited(ref.read(appControllerProvider.notifier).handleSystemWake(source: 'macos_didWake'));
       }

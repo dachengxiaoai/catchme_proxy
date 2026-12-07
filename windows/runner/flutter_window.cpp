@@ -16,6 +16,12 @@ constexpr UINT kTrayIconCallbackMessage = WM_APP + 101;
 constexpr UINT kTrayIconId = 1001;
 constexpr UINT kMenuShowWindow = 2001;
 constexpr UINT kMenuExitApp = 2002;
+constexpr UINT kMenuToggleConnection = 2003;
+constexpr UINT kMenuRoutingRule = 2011;
+constexpr UINT kMenuRoutingGlobal = 2012;
+constexpr UINT kMenuRoutingDirect = 2013;
+constexpr UINT kMenuInboundSystemProxy = 2021;
+constexpr UINT kMenuInboundTun = 2022;
 constexpr wchar_t kSpeedOverlayClassName[] = L"CatchMeSpeedOverlayWindow";
 
 struct ModeColorRgb {
@@ -660,6 +666,31 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
   if (!menu) return;
   AppendMenuW(menu, MF_STRING, kMenuShowWindow, L"显示主窗口");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kMenuToggleConnection,
+              tray_connected_ ? L"断开代理连接" : L"开启代理连接");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(
+      menu,
+      MF_STRING | (tray_routing_mode_ == "rule" ? MF_CHECKED : MF_UNCHECKED),
+      kMenuRoutingRule, L"智能规则分流");
+  AppendMenuW(
+      menu,
+      MF_STRING | (tray_routing_mode_ == "global" ? MF_CHECKED : MF_UNCHECKED),
+      kMenuRoutingGlobal, L"全局代理模式");
+  AppendMenuW(
+      menu,
+      MF_STRING | (tray_routing_mode_ == "direct" ? MF_CHECKED : MF_UNCHECKED),
+      kMenuRoutingDirect, L"全局直连模式");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu,
+              MF_STRING | (tray_inbound_mode_ == "systemProxy" ? MF_CHECKED
+                                                               : MF_UNCHECKED),
+              kMenuInboundSystemProxy, L"系统代理模式");
+  AppendMenuW(
+      menu,
+      MF_STRING | (tray_inbound_mode_ == "tun" ? MF_CHECKED : MF_UNCHECKED),
+      kMenuInboundTun, L"TUN 虚拟网卡模式");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kMenuExitApp, L"完全退出");
 
   POINT pt;
@@ -671,6 +702,29 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
 
   if (cmd == kMenuShowWindow) {
     RestoreMainWindow(hwnd);
+  } else if (cmd == kMenuToggleConnection) {
+    if (window_channel_) {
+      window_channel_->InvokeMethod("onTrayToggleConnection", nullptr);
+    }
+  } else if (cmd == kMenuRoutingRule || cmd == kMenuRoutingGlobal ||
+             cmd == kMenuRoutingDirect) {
+    if (window_channel_) {
+      const std::string mode =
+          (cmd == kMenuRoutingGlobal)
+              ? "global"
+              : (cmd == kMenuRoutingDirect ? "direct" : "rule");
+      window_channel_->InvokeMethod(
+          "onTraySetRoutingMode",
+          std::make_unique<flutter::EncodableValue>(mode));
+    }
+  } else if (cmd == kMenuInboundSystemProxy || cmd == kMenuInboundTun) {
+    if (window_channel_) {
+      const std::string inbound =
+          (cmd == kMenuInboundTun) ? "tun" : "systemProxy";
+      window_channel_->InvokeMethod(
+          "onTraySetInboundMode",
+          std::make_unique<flutter::EncodableValue>(inbound));
+    }
   } else if (cmd == kMenuExitApp) {
     if (window_channel_) {
       window_channel_->InvokeMethod("onTrayExitRequested", nullptr);
