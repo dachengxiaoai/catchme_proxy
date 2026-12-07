@@ -418,11 +418,7 @@ class SingBoxConfigCompiler {
         'domain_suffix': ['cn'],
         'outbound': 'DIRECT',
       },
-      {'rule_set': 'geosite-cn', 'outbound': 'DIRECT'},
-      // 系统代理入站仅携带域名时，先通过国内 DNS 解析出真实 IP 再交给 geoip-cn 与私网 IP 规则判定
-      {'inbound': ['mixed-in'], 'action': 'resolve', 'server': 'dns-direct'},
-      {'ip_cidr': _privateIpCidrs, 'outbound': 'DIRECT'},
-      {'rule_set': 'geoip-cn', 'outbound': 'DIRECT'},
+      {'rule_set': ['geosite-cn', 'geoip-cn'], 'outbound': 'DIRECT'},
       // 拦截海外/代理链路的 UDP QUIC，强制浏览器/下载器走更稳定的 TCP HTTP/2（显著提升 VMess/SOCKS5 吞吐）
       {'protocol': 'quic', 'action': 'reject'},
     ]);
