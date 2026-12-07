@@ -21,6 +21,7 @@ class SettingsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final isBeginner = appState.userExperienceMode == UserExperienceMode.beginner;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -35,7 +36,7 @@ class SettingsPage extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '安全防泄漏与四端系统级配置',
+                  isBeginner ? '基础设置与软件更新' : '安全防泄漏与四端系统级配置',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
@@ -44,24 +45,84 @@ class SettingsPage extends ConsumerWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '内置 Fake-IP DNS 引擎、Android 分应用绕过、iOS 50MB 低内存模式与桌面断网自愈守护',
+                  isBeginner
+                      ? '开机自启、后台悬浮网速条与版本更新（简洁易懂，开箱即用）'
+                      : '内置 Fake-IP DNS 引擎、Android 分应用绕过、iOS 50MB 低内存模式与桌面断网自愈守护',
                   style: TextStyle(fontSize: 12, color: palette.textMuted),
                 ),
               ],
             ),
-            OutlinedButton.icon(
-              onPressed: () => _showCompiledConfigDialog(context, ctrl.previewCompiledSingBoxJson()),
-              icon: Icon(Icons.code_rounded, size: 16, color: palette.accentPrimary),
-              label: Text(
-                '预览生成的 sing-box JSON',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+            if (!isBeginner)
+              OutlinedButton.icon(
+                onPressed: () => _showCompiledConfigDialog(context, ctrl.previewCompiledSingBoxJson()),
+                icon: Icon(Icons.code_rounded, size: 16, color: palette.accentPrimary),
+                label: Text(
+                  '预览生成的 sing-box JSON',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: palette.borderStrong),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
               ),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(color: palette.borderStrong),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
           ],
+        ),
+        const SizedBox(height: 16),
+        GlassCard(
+          palette: palette,
+          padding: const EdgeInsets.all(16),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '使用模式偏好（重启后自动记忆）',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    appState.userExperienceMode.subtitle,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ],
+              ),
+              SegmentedButton<UserExperienceMode>(
+                segments: UserExperienceMode.values
+                    .map(
+                      (m) => ButtonSegment<UserExperienceMode>(
+                        value: m,
+                        icon: Icon(
+                          m == UserExperienceMode.beginner
+                              ? Icons.auto_awesome_rounded
+                              : Icons.tune_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          m == UserExperienceMode.beginner ? '小白极简' : '大佬专业',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                selected: {appState.userExperienceMode},
+                onSelectionChanged: (sel) {
+                  if (sel.isEmpty) return;
+                  final next = sel.first;
+                  ctrl.setUserExperienceMode(next);
+                  onShowToast('已切换至${next.label}');
+                },
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
         GlassCard(
@@ -232,250 +293,281 @@ class SettingsPage extends ConsumerWidget {
                   onShowToast(v ? '已开启后台实时速率显示' : '已关闭后台实时速率显示');
                 },
               ),
-              Divider(height: 1, color: palette.borderSubtle),
-              _SettingSwitchRow(
-                palette: palette,
-                title: 'Fake-IP 极速防污染 DNS 引擎 (强烈推荐)',
-                subtitle: '国内与测速域名走 UDP 223.5.5.5 直连解析，海外域名走无污染远端解析（已内置 speedtest.cn 跳过白名单）',
-                value: appState.fakeIpEnabled,
-                onChanged: (v) {
-                  ctrl.updateFakeIp(v);
-                  onShowToast('Fake-IP DNS 策略已更新');
-                },
-              ),
-              Divider(height: 1, color: palette.borderSubtle),
-              _SettingSwitchRow(
-                palette: palette,
-                title: '广告与跟踪域名拦截 (geosite-ads · 默认关闭)',
-                subtitle: '拦截广告与统计回调域名；默认关闭以避免误杀 speedtest.cn 及 Gemini / Google 服务部分资源',
-                value: appState.blockAdsEnabled,
-                onChanged: (v) async {
-                  final msg = await ctrl.updateBlockAds(v);
-                  onShowToast(msg);
-                },
-              ),
-              Divider(height: 1, color: palette.borderSubtle),
-              _SettingSwitchRow(
-                palette: palette,
-                title: '异常退出断网自愈保护 (Windows Service / macOS Helper)',
-                subtitle: '当进程被强杀或系统关机时自动复位 WinINET 系统代理与路由表，杜绝关软件后浏览器无法上网',
-                value: appState.autoKillSwitchProtection,
-                onChanged: (v) {
-                  ctrl.updateAutoKillSwitch(v);
-                  onShowToast('异常断网自愈守护设置已保存');
-                },
-              ),
-              Divider(height: 1, color: palette.borderSubtle),
-              _SettingSwitchRow(
-                palette: palette,
-                title: '局域网设备代理共享 (Allow LAN · 0.0.0.0:${appState.mixedPort})',
-                subtitle: '允许同一 Wi-Fi 下的 PS5 / Switch / Apple TV / 手机直接共享本机加速通道',
-                value: appState.allowLan,
-                onChanged: (v) {
-                  ctrl.updateAllowLan(v);
-                  onShowToast(v ? '已开启局域网共享 0.0.0.0:${appState.mixedPort}' : '已关闭局域网共享');
-                },
-              ),
-              Divider(height: 1, color: palette.borderSubtle),
-              Padding(
-                padding: const EdgeInsets.all(18),
-                child: Wrap(
+              if (!isBeginner) ...[
+                Divider(height: 1, color: palette.borderSubtle),
+                _SettingSwitchRow(
+                  palette: palette,
+                  title: 'Fake-IP 极速防污染 DNS 引擎 (强烈推荐)',
+                  subtitle: '国内与测速域名走 UDP 223.5.5.5 直连解析，海外域名走无污染远端解析（已内置 speedtest.cn 跳过白名单）',
+                  value: appState.fakeIpEnabled,
+                  onChanged: (v) {
+                    ctrl.updateFakeIp(v);
+                    onShowToast('Fake-IP DNS 策略已更新');
+                  },
+                ),
+                Divider(height: 1, color: palette.borderSubtle),
+                _SettingSwitchRow(
+                  palette: palette,
+                  title: '广告与跟踪域名拦截 (geosite-ads · 默认关闭)',
+                  subtitle: '拦截广告与统计回调域名；默认关闭以避免误杀 speedtest.cn 及 Gemini / Google 服务部分资源',
+                  value: appState.blockAdsEnabled,
+                  onChanged: (v) async {
+                    final msg = await ctrl.updateBlockAds(v);
+                    onShowToast(msg);
+                  },
+                ),
+                Divider(height: 1, color: palette.borderSubtle),
+                _SettingSwitchRow(
+                  palette: palette,
+                  title: '异常退出断网自愈保护 (Windows Service / macOS Helper)',
+                  subtitle: '当进程被强杀或系统关机时自动复位 WinINET 系统代理与路由表，杜绝关软件后浏览器无法上网',
+                  value: appState.autoKillSwitchProtection,
+                  onChanged: (v) {
+                    ctrl.updateAutoKillSwitch(v);
+                    onShowToast('异常断网自愈守护设置已保存');
+                  },
+                ),
+                Divider(height: 1, color: palette.borderSubtle),
+                _SettingSwitchRow(
+                  palette: palette,
+                  title: '局域网设备代理共享 (Allow LAN · 0.0.0.0:${appState.mixedPort})',
+                  subtitle: '允许同一 Wi-Fi 下的 PS5 / Switch / Apple TV / 手机直接共享本机加速通道',
+                  value: appState.allowLan,
+                  onChanged: (v) {
+                    ctrl.updateAllowLan(v);
+                    onShowToast(v ? '已开启局域网共享 0.0.0.0:${appState.mixedPort}' : '已关闭局域网共享');
+                  },
+                ),
+                Divider(height: 1, color: palette.borderSubtle),
+                Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 10,
+                    children: [
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '分应用代理分流 (Android VpnService & 桌面进程规则)',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '自动绕过微信、支付宝、钉钉、手机银行等国内应用，避免异地登录风控并节省高速订阅流量',
+                              style: TextStyle(fontSize: 12, color: palette.textMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: palette.bgPrimary,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.borderSubtle),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<PerAppProxyMode>(
+                            value: appState.perAppProxyMode,
+                            dropdownColor: palette.surfaceSolid,
+                            items: PerAppProxyMode.values.map((m) {
+                              return DropdownMenuItem(
+                                value: m,
+                                child: Text(m.label, style: TextStyle(fontSize: 12, color: palette.textPrimary)),
+                              );
+                            }).toList(),
+                            onChanged: (m) {
+                              if (m != null) {
+                                ctrl.updatePerAppProxyMode(m);
+                                onShowToast('分应用代理策略已切换：${m.label}');
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (isBeginner)
+          GlassCard(
+            palette: palette,
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 18, color: palette.accentPrimary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '当前为小白极简模式，已自动隐藏 DNS、局域网共享、自定义分流规则等专业参数。',
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () {
+                    ctrl.setUserExperienceMode(UserExperienceMode.expert);
+                    onShowToast('已切换至大佬专业模式');
+                  },
+                  child: Text(
+                    '切到大佬模式',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.accentPrimary),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          GlassCard(
+            palette: palette,
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
                   alignment: WrapAlignment.spaceBetween,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 12,
                   runSpacing: 10,
                   children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 520),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '分应用代理分流 (Android VpnService & 桌面进程规则)',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: palette.textPrimary,
-                            ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '自定义分流规则 (${appState.customRules.length})',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: palette.textPrimary,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '自动绕过微信、支付宝、钉钉、手机银行等国内应用，避免异地登录风控并节省高速订阅流量',
-                            style: TextStyle(fontSize: 12, color: palette.textMuted),
-                          ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '优先级高于默认分流，可手动指定任意域名或 IP 段强制走代理、直连或拦截',
+                          style: TextStyle(fontSize: 12, color: palette.textMuted),
+                        ),
+                      ],
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    DecoratedBox(
                       decoration: BoxDecoration(
-                        color: palette.bgPrimary,
+                        gradient: palette.brandGradient,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: palette.borderSubtle),
                       ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<PerAppProxyMode>(
-                          value: appState.perAppProxyMode,
-                          dropdownColor: palette.surfaceSolid,
-                          items: PerAppProxyMode.values.map((m) {
-                            return DropdownMenuItem(
-                              value: m,
-                              child: Text(m.label, style: TextStyle(fontSize: 12, color: palette.textPrimary)),
-                            );
-                          }).toList(),
-                          onChanged: (m) {
-                            if (m != null) {
-                              ctrl.updatePerAppProxyMode(m);
-                              onShowToast('分应用代理策略已切换：${m.label}');
-                            }
-                          },
+                      child: ElevatedButton.icon(
+                        onPressed: () => _showAddCustomRuleDialog(context, ctrl),
+                        icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
+                        label: const Text(
+                          '新增规则',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          shadowColor: Colors.transparent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         ),
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        GlassCard(
-          palette: palette,
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 10,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '自定义分流规则 (${appState.customRules.length})',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: palette.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '优先级高于默认分流，可手动指定任意域名或 IP 段强制走代理、直连或拦截',
-                        style: TextStyle(fontSize: 12, color: palette.textMuted),
-                      ),
-                    ],
-                  ),
-                  DecoratedBox(
+                const SizedBox(height: 12),
+                if (appState.customRules.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
                     decoration: BoxDecoration(
-                      gradient: palette.brandGradient,
+                      color: palette.bgPrimary,
                       borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: palette.borderSubtle),
                     ),
-                    child: ElevatedButton.icon(
-                      onPressed: () => _showAddCustomRuleDialog(context, ctrl),
-                      icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
-                      label: const Text(
-                        '新增规则',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      ),
+                    child: Text(
+                      '暂无自定义规则。示例：可添加 domain_suffix「gemini.com -> 走代理」或「speedtest.cn -> 直连」。',
+                      style: TextStyle(fontSize: 12, color: palette.textMuted),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (appState.customRules.isEmpty)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: palette.bgPrimary,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: palette.borderSubtle),
-                  ),
-                  child: Text(
-                    '暂无自定义规则。示例：可添加 domain_suffix「gemini.com -> 走代理」或「speedtest.cn -> 直连」。',
-                    style: TextStyle(fontSize: 12, color: palette.textMuted),
-                  ),
-                )
-              else
-                ...appState.customRules.map((rule) {
-                  final (label, color) = switch (rule.action) {
-                    'direct' => ('直连', palette.success),
-                    'block' => ('拦截', palette.danger),
-                    _ => ('走代理', palette.accentPrimary),
-                  };
-                  final matchLabel = switch (rule.matchType) {
-                    'domain_keyword' => '域名关键字',
-                    'ip_cidr' => 'IP 网段',
-                    _ => '域名后缀',
-                  };
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: palette.bgPrimary,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: palette.borderSubtle),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: color.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(color: color.withValues(alpha: 0.35)),
-                            ),
-                            child: Text(
-                              label,
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            matchLabel,
-                            style: TextStyle(fontSize: 11, color: palette.textMuted),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              rule.pattern,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                fontFamily: 'monospace',
-                                color: palette.textPrimary,
+                  )
+                else
+                  ...appState.customRules.map((rule) {
+                    final (label, color) = switch (rule.action) {
+                      'direct' => ('直连', palette.success),
+                      'block' => ('拦截', palette.danger),
+                      _ => ('走代理', palette.accentPrimary),
+                    };
+                    final matchLabel = switch (rule.matchType) {
+                      'domain_keyword' => '域名关键字',
+                      'ip_cidr' => 'IP 网段',
+                      _ => '域名后缀',
+                    };
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: palette.bgPrimary,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.borderSubtle),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(color: color.withValues(alpha: 0.35)),
+                              ),
+                              child: Text(
+                                label,
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
                               ),
                             ),
-                          ),
-                          IconButton(
-                            tooltip: '删除规则',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () async {
-                              final msg = await ctrl.deleteCustomRule(rule.id);
-                              onShowToast(msg);
-                            },
-                            icon: Icon(Icons.delete_outline_rounded, size: 17, color: palette.danger),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Text(
+                              matchLabel,
+                              style: TextStyle(fontSize: 11, color: palette.textMuted),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                rule.pattern,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  fontFamily: 'monospace',
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '删除规则',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () async {
+                                final msg = await ctrl.deleteCustomRule(rule.id);
+                                onShowToast(msg);
+                              },
+                              icon: Icon(Icons.delete_outline_rounded, size: 17, color: palette.danger),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                }),
-            ],
+                    );
+                  }),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }

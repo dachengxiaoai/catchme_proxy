@@ -768,5 +768,41 @@ proxies:
         'n1',
       );
     });
+
+    test('resolveInitialExperienceMode 应记忆上次模式并兼容老版本历史配置', () {
+      // 1. 显式保存过的模式优先级最高
+      expect(
+        AppController.resolveInitialExperienceMode(
+          savedModeName: 'expert',
+          hasLegacyAdvancedConfig: false,
+        ),
+        UserExperienceMode.expert,
+      );
+      expect(
+        AppController.resolveInitialExperienceMode(
+          savedModeName: 'beginner',
+          hasLegacyAdvancedConfig: true,
+        ),
+        UserExperienceMode.beginner,
+      );
+
+      // 2. 老版本升级无此字段时，若已使用 TUN / 自定义规则 / 链式代理，自动保留大佬模式
+      expect(
+        AppController.resolveInitialExperienceMode(
+          savedModeName: null,
+          hasLegacyAdvancedConfig: true,
+        ),
+        UserExperienceMode.expert,
+      );
+
+      // 3. 新用户或未配置高级参数时默认进入小白极简模式
+      expect(
+        AppController.resolveInitialExperienceMode(
+          savedModeName: null,
+          hasLegacyAdvancedConfig: false,
+        ),
+        UserExperienceMode.beginner,
+      );
+    });
   });
 }

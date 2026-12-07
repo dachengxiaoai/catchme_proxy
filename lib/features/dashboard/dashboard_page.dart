@@ -25,6 +25,7 @@ class DashboardPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final isBeginner = appState.userExperienceMode == UserExperienceMode.beginner;
     final isAutoMode = appState.autoSelectLowestLatency;
     final activeNode = isAutoMode
         ? (appState.lowestLatencyCandidateNode ?? appState.activeNode)
@@ -185,7 +186,7 @@ class DashboardPage extends ConsumerWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        '分流路由策略（全局 / 非全局）',
+                        isBeginner ? '加速模式选择' : '分流路由策略（全局 / 非全局）',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
@@ -193,7 +194,7 @@ class DashboardPage extends ConsumerWidget {
                         ),
                       ),
                       Text(
-                        'GeoSite + GeoIP 实时分流',
+                        isBeginner ? '推荐保持「智能加速」' : 'GeoSite + GeoIP 实时分流',
                         style: TextStyle(fontSize: 11, color: palette.textMuted),
                       ),
                     ],
@@ -203,7 +204,13 @@ class DashboardPage extends ConsumerWidget {
                     palette: palette,
                     value: appState.routingMode,
                     items: RoutingMode.values,
-                    labelBuilder: (m) => m.label,
+                    labelBuilder: (m) => isBeginner
+                        ? switch (m) {
+                            RoutingMode.rule => '智能加速',
+                            RoutingMode.global => '全局出国',
+                            RoutingMode.direct => '暂不代理',
+                          }
+                        : m.label,
                     iconBuilder: (m) => switch (m) {
                       RoutingMode.rule => Icons.alt_route_rounded,
                       RoutingMode.global => Icons.public_rounded,
@@ -219,43 +226,45 @@ class DashboardPage extends ConsumerWidget {
                       onShowToast('路由策略已切换：${m.label}（${m.subtitle}）');
                     },
                   ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        '系统流量接管引擎',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: palette.textPrimary,
+                  if (!isBeginner) ...[
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '系统流量接管引擎',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: palette.textPrimary,
+                          ),
                         ),
-                      ),
-                      Text(
-                        'TUN 接管命令行与全端游 UDP',
-                        style: TextStyle(fontSize: 11, color: palette.textMuted),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _SegmentedPillBar<InboundMode>(
-                    palette: palette,
-                    value: appState.inboundMode,
-                    items: InboundMode.values,
-                    labelBuilder: (m) => m.label,
-                    iconBuilder: (m) => switch (m) {
-                      InboundMode.systemProxy => Icons.lan_rounded,
-                      InboundMode.tun => Icons.vpn_lock_rounded,
-                    },
-                    colorBuilder: (m) => switch (m) {
-                      InboundMode.systemProxy => const Color(0xFF06B6D4),
-                      InboundMode.tun => const Color(0xFF8B5CF6),
-                    },
-                    onChanged: (m) async {
-                      final msg = await ctrl.setInboundMode(m);
-                      onShowToast(msg);
-                    },
-                  ),
+                        Text(
+                          'TUN 接管命令行与全端游 UDP',
+                          style: TextStyle(fontSize: 11, color: palette.textMuted),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _SegmentedPillBar<InboundMode>(
+                      palette: palette,
+                      value: appState.inboundMode,
+                      items: InboundMode.values,
+                      labelBuilder: (m) => m.label,
+                      iconBuilder: (m) => switch (m) {
+                        InboundMode.systemProxy => Icons.lan_rounded,
+                        InboundMode.tun => Icons.vpn_lock_rounded,
+                      },
+                      colorBuilder: (m) => switch (m) {
+                        InboundMode.systemProxy => const Color(0xFF06B6D4),
+                        InboundMode.tun => const Color(0xFF8B5CF6),
+                      },
+                      onChanged: (m) async {
+                        final msg = await ctrl.setInboundMode(m);
+                        onShowToast(msg);
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Divider(height: 1, color: palette.borderSubtle),
                   const SizedBox(height: 12),
@@ -266,7 +275,7 @@ class DashboardPage extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '自动选择最低延迟线路',
+                              isBeginner ? '自动选择最快节点' : '自动选择最低延迟线路',
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
@@ -275,26 +284,29 @@ class DashboardPage extends ConsumerWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              appState.autoSelectAllLines
-                                  ? '候选池：默认全部线路（${appState.totalAvailableLinesCount} 条）'
-                                  : '候选池：已自选 ${appState.activeAutoSelectPoolCount} / ${appState.totalAvailableLinesCount} 条',
+                              isBeginner
+                                  ? '开启后自动挑选延迟最低的节点，省心免手动挑线'
+                                  : (appState.autoSelectAllLines
+                                      ? '候选池：默认全部线路（${appState.totalAvailableLinesCount} 条）'
+                                      : '候选池：已自选 ${appState.activeAutoSelectPoolCount} / ${appState.totalAvailableLinesCount} 条'),
                               style: TextStyle(fontSize: 11, color: palette.textMuted),
                             ),
                           ],
                         ),
                       ),
-                      TextButton.icon(
-                        onPressed: () => AutoSelectLinesDialog.show(
-                          context,
-                          palette: palette,
-                          onShowToast: onShowToast,
+                      if (!isBeginner)
+                        TextButton.icon(
+                          onPressed: () => AutoSelectLinesDialog.show(
+                            context,
+                            palette: palette,
+                            onShowToast: onShowToast,
+                          ),
+                          icon: Icon(Icons.tune_rounded, size: 15, color: palette.accentPrimary),
+                          label: Text(
+                            '配置线路',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+                          ),
                         ),
-                        icon: Icon(Icons.tune_rounded, size: 15, color: palette.accentPrimary),
-                        label: Text(
-                          '配置线路',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: palette.accentPrimary),
-                        ),
-                      ),
                       const SizedBox(width: 4),
                       Switch.adaptive(
                         value: isAutoMode,
@@ -451,6 +463,8 @@ class DashboardPage extends ConsumerWidget {
               const SizedBox(height: 16),
               controlsAndTelemetry,
             ],
+            const SizedBox(height: 16),
+            _ModeUsageGuideCard(palette: palette, isBeginner: isBeginner),
           ],
         );
       },
@@ -819,6 +833,119 @@ class _LiveLatencyMetricTileState extends State<_LiveLatencyMetricTile>
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeUsageGuideCard extends StatelessWidget {
+  final SkinPalette palette;
+  final bool isBeginner;
+
+  const _ModeUsageGuideCard({
+    required this.palette,
+    required this.isBeginner,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = isBeginner
+        ? const [
+            ('1. 导入订阅', '点击左下角「导入订阅 / 扫码识图」，粘贴订阅链接或二维码即可自动识别节点。'),
+            ('2. 一键加速', '点击左侧圆环大按钮开启连接；日常推荐保持「智能加速」（国内直连、海外自动加速）。'),
+            ('3. 后台快捷切换', '关闭窗口后程序留在托盘，右键托盘图标或悬浮网速条可随时切模式；需要 TUN/规则时可在左下角切到「大佬模式」。'),
+          ]
+        : const [
+            ('系统代理 vs TUN 虚拟网卡', '系统代理免管理员即开即用（覆盖浏览器及主流客户端）；TUN 可接管命令行、终端与端游 UDP，桌面端需管理员/Root 权限。'),
+            ('路由优先级与热切换', '规则命中顺序：内网 CIDR > 自定义规则 > .cn 后缀 & geosite-cn > geoip-cn > PROXY 兜底；切换模式会自动清理旧长连接立即生效。'),
+            ('自动优选与链式代理', '可在「配置线路」中限定低延迟自动切换候选池，或在节点页组合前置中转与落地节点。'),
+          ];
+
+    final headerRow = Row(
+      children: [
+        Icon(
+          isBeginner ? Icons.auto_awesome_rounded : Icons.menu_book_rounded,
+          size: 16,
+          color: palette.accentPrimary,
+        ),
+        const SizedBox(width: 8),
+        Text(
+          isBeginner ? '小白 3 步快速上手指引' : '大佬进阶操作指引',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: palette.textPrimary,
+          ),
+        ),
+      ],
+    );
+
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: steps
+          .map(
+            (item) => Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(top: 6, right: 8),
+                    decoration: BoxDecoration(
+                      color: palette.accentPrimary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  Expanded(
+                    child: RichText(
+                      text: TextSpan(
+                        style: TextStyle(fontSize: 12, height: 1.45, color: palette.textMuted),
+                        children: [
+                          TextSpan(
+                            text: '${item.$1}：',
+                            style: TextStyle(fontWeight: FontWeight.w700, color: palette.textPrimary),
+                          ),
+                          TextSpan(text: item.$2),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+          .toList(),
+    );
+
+    if (isBeginner) {
+      return GlassCard(
+        palette: palette,
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            headerRow,
+            body,
+          ],
+        ),
+      );
+    }
+
+    return GlassCard(
+      palette: palette,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 12),
+          iconColor: palette.textMuted,
+          collapsedIconColor: palette.textMuted,
+          title: headerRow,
+          children: [body],
         ),
       ),
     );

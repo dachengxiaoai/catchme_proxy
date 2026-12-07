@@ -242,33 +242,38 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
     final modeColor = _resolveModeColor(appState);
     final modeIcon = _resolveModeIcon(appState);
 
+    final isBeginner = appState.userExperienceMode == UserExperienceMode.beginner;
     final navDestinations = [
-      (Icons.bolt_rounded, '加速仪表盘', '加速'),
-      (Icons.public_rounded, '全协议节点', '节点'),
-      (Icons.layers_rounded, '订阅与扫码', '订阅'),
-      (Icons.timeline_rounded, '实时连接流', '连接'),
-      (Icons.shield_outlined, '防泄漏设置', '设置'),
+      (Icons.bolt_rounded, '加速仪表盘', '加速', 'dashboard'),
+      (Icons.public_rounded, isBeginner ? '节点选择' : '全协议节点', '节点', 'proxies'),
+      (Icons.layers_rounded, isBeginner ? '导入订阅' : '订阅与扫码', '订阅', 'profiles'),
+      if (!isBeginner) (Icons.timeline_rounded, '实时连接流', '连接', 'connections'),
+      (Icons.shield_outlined, isBeginner ? '基础设置' : '防泄漏设置', '设置', 'settings'),
       if (appState.edition == ProductEdition.v2Commercial)
-        (Icons.workspace_premium_rounded, '会员套餐库', '会员'),
+        (Icons.workspace_premium_rounded, '会员套餐库', '会员', 'store'),
     ];
 
     final safeIdx = _activeIndex >= navDestinations.length ? 0 : _activeIndex;
+    final activeKey = navDestinations[safeIdx].$4;
 
-    final Widget activePage = switch (safeIdx) {
-      0 => DashboardPage(
+    final Widget activePage = switch (activeKey) {
+      'dashboard' => DashboardPage(
           palette: palette,
           onJumpToProxies: () => setState(() => _activeIndex = 1),
-          onJumpToStore: () => setState(() => _activeIndex = 5),
+          onJumpToStore: () {
+            final storeIdx = navDestinations.indexWhere((d) => d.$4 == 'store');
+            if (storeIdx >= 0) setState(() => _activeIndex = storeIdx);
+          },
           onShowToast: _showToast,
         ),
-      1 => ProxiesPage(palette: palette, onShowToast: _showToast),
-      2 => ProfilesPage(
+      'proxies' => ProxiesPage(palette: palette, onShowToast: _showToast),
+      'profiles' => ProfilesPage(
           palette: palette,
           onOpenImportModal: () => _openImportDialog(palette),
           onShowToast: _showToast,
         ),
-      3 => ConnectionsPage(palette: palette, onShowToast: _showToast),
-      4 => SettingsPage(palette: palette, onShowToast: _showToast),
+      'connections' => ConnectionsPage(palette: palette, onShowToast: _showToast),
+      'settings' => SettingsPage(palette: palette, onShowToast: _showToast),
       _ => StoreV2Page(palette: palette, onShowToast: _showToast),
     };
 
@@ -434,7 +439,7 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                             ),
                                           ),
                                         ),
-                                        if (i == 4 && appState.availableUpdate?.hasUpdate == true)
+                                        if (item.$4 == 'settings' && appState.availableUpdate?.hasUpdate == true)
                                           Container(
                                             width: 8,
                                             height: 8,
@@ -451,6 +456,17 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                             );
                           }),
                           const Spacer(),
+                          // 小白极简 / 大佬专业模式切换器
+                          _ExperienceModeStrip(
+                            palette: palette,
+                            currentMode: appState.userExperienceMode,
+                            onSelectMode: (mode) {
+                              ctrl.setUserExperienceMode(mode);
+                              setState(() => _activeIndex = 0);
+                              _showToast('已切换至${mode.label}');
+                            },
+                          ),
+                          const SizedBox(height: 10),
                           // 皮肤快速切换器
                           _SkinSwitcherStrip(
                             palette: palette,
@@ -576,6 +592,22 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                             Row(
                               children: [
                                 IconButton(
+                                  tooltip: isBeginner ? '当前：小白模式（点此切至大佬模式）' : '当前：大佬模式（点此切至小白模式）',
+                                  onPressed: () {
+                                    final nextMode = isBeginner
+                                        ? UserExperienceMode.expert
+                                        : UserExperienceMode.beginner;
+                                    ctrl.setUserExperienceMode(nextMode);
+                                    setState(() => _activeIndex = 0);
+                                    _showToast('已切换至${nextMode.label}');
+                                  },
+                                  icon: Icon(
+                                    isBeginner ? Icons.auto_awesome_rounded : Icons.tune_rounded,
+                                    size: 20,
+                                    color: palette.accentPrimary,
+                                  ),
+                                ),
+                                IconButton(
                                   tooltip: '切换主题皮肤',
                                   onPressed: () {
                                     final nextIdx = (appState.skin.index + 1) % AppSkin.values.length;
@@ -642,7 +674,7 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                                           size: 19,
                                           color: selected ? Colors.white : palette.textMuted,
                                         ),
-                                        if (i == 4 && appState.availableUpdate?.hasUpdate == true)
+                                        if (item.$4 == 'settings' && appState.availableUpdate?.hasUpdate == true)
                                           Positioned(
                                             right: -3,
                                             top: -2,
@@ -680,6 +712,71 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
             },
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ExperienceModeStrip extends StatelessWidget {
+  final SkinPalette palette;
+  final UserExperienceMode currentMode;
+  final ValueChanged<UserExperienceMode> onSelectMode;
+
+  const _ExperienceModeStrip({
+    required this.palette,
+    required this.currentMode,
+    required this.onSelectMode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: palette.surfaceGlass,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.borderSubtle),
+      ),
+      child: Row(
+        children: UserExperienceMode.values.map((mode) {
+          final active = mode == currentMode;
+          final isBeginner = mode == UserExperienceMode.beginner;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => onSelectMode(mode),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                  decoration: BoxDecoration(
+                    gradient: active ? palette.brandGradient : null,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        isBeginner ? Icons.auto_awesome_rounded : Icons.tune_rounded,
+                        size: 13,
+                        color: active ? Colors.white : palette.textMuted,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        isBeginner ? '小白模式' : '大佬模式',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                          color: active ? Colors.white : palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }

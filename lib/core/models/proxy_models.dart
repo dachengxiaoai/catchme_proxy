@@ -66,6 +66,16 @@ enum ProductEdition {
   v2Commercial,
 }
 
+/// 用户界面复杂度模式（小白极简模式 vs 大佬专业模式）
+enum UserExperienceMode {
+  beginner('小白极简模式', '隐藏专业参数，一键智能加速'),
+  expert('大佬专业模式', '完整路由、TUN、自定义规则与连接流');
+
+  final String label;
+  final String subtitle;
+  const UserExperienceMode(this.label, this.subtitle);
+}
+
 /// 统一代理节点数据模型（兼容所有协议的核心参数与 sing-box Outbound 映射）
 class ProxyNode {
   final String id;

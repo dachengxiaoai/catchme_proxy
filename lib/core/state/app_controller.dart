@@ -17,6 +17,7 @@ import '../updater/app_updater.dart';
 class ProxyAppState {
   final AppSkin skin;
   final ProductEdition edition;
+  final UserExperienceMode userExperienceMode;
   final bool connected;
   final bool connecting;
   final bool runningRealCore;
@@ -67,6 +68,7 @@ class ProxyAppState {
   const ProxyAppState({
     this.skin = AppSkin.aurora,
     this.edition = ProductEdition.v1Standalone,
+    this.userExperienceMode = UserExperienceMode.beginner,
     this.connected = false,
     this.connecting = false,
     this.runningRealCore = false,
@@ -179,6 +181,7 @@ class ProxyAppState {
   ProxyAppState copyWith({
     AppSkin? skin,
     ProductEdition? edition,
+    UserExperienceMode? userExperienceMode,
     bool? connected,
     bool? connecting,
     bool? runningRealCore,
@@ -229,6 +232,7 @@ class ProxyAppState {
     return ProxyAppState(
       skin: skin ?? this.skin,
       edition: edition ?? this.edition,
+      userExperienceMode: userExperienceMode ?? this.userExperienceMode,
       connected: connected ?? this.connected,
       connecting: connecting ?? this.connecting,
       runningRealCore: runningRealCore ?? this.runningRealCore,
@@ -383,6 +387,18 @@ class AppController extends Notifier<ProxyAppState> {
     );
   }
 
+  /// 解析初始界面体验模式：优先恢复上次选择；旧版本升级无此字段时，若已配置过高级特性则自动保持大佬模式以兼容老用户习惯
+  static UserExperienceMode resolveInitialExperienceMode({
+    String? savedModeName,
+    required bool hasLegacyAdvancedConfig,
+  }) {
+    if (savedModeName != null && savedModeName.isNotEmpty) {
+      final matched = UserExperienceMode.values.where((m) => m.name == savedModeName).firstOrNull;
+      if (matched != null) return matched;
+    }
+    return hasLegacyAdvancedConfig ? UserExperienceMode.expert : UserExperienceMode.beginner;
+  }
+
   /// 根据上次保存的节点/链式 ID 或节点指纹，恢复重启前选中的线路（兼容订阅刷新后 ID 变化）
   static String? resolveRestoredSelectedId({
     required List<ProxyNode> nodes,
@@ -413,6 +429,7 @@ class AppController extends Notifier<ProxyAppState> {
       if (map == null) return;
       final skinStr = map['skin'] as String?;
       final editionStr = map['edition'] as String?;
+      final experienceStr = map['user_experience_mode'] as String?;
       final routingStr = map['routing_mode'] as String?;
       final inboundStr = map['inbound_mode'] as String?;
       final perAppStr = map['per_app_proxy_mode'] as String?;
@@ -464,8 +481,15 @@ class AppController extends Notifier<ProxyAppState> {
           ? savedChainsRaw.map((e) => ProxyChain.fromJson(e as Map<String, dynamic>)).toList()
           : const [];
 
+      final resolvedExperienceMode = resolveInitialExperienceMode(
+        savedModeName: experienceStr,
+        hasLegacyAdvancedConfig:
+            loadedCustomRules.isNotEmpty || loadedChains.isNotEmpty || inboundMode == InboundMode.tun,
+      );
+
       state = state.copyWith(
         edition: edition,
+        userExperienceMode: resolvedExperienceMode,
         routingMode: routingMode,
         inboundMode: inboundMode,
         perAppProxyMode: perAppMode,
@@ -579,6 +603,7 @@ class AppController extends Notifier<ProxyAppState> {
     await AppFileHelper.writePersistedState({
       'skin': state.skin.name,
       'edition': state.edition.name,
+      'user_experience_mode': state.userExperienceMode.name,
       'routing_mode': state.routingMode.name,
       'inbound_mode': state.inboundMode.name,
       'per_app_proxy_mode': state.perAppProxyMode.name,
@@ -610,6 +635,11 @@ class AppController extends Notifier<ProxyAppState> {
 
   void setEdition(ProductEdition edition) {
     state = state.copyWith(edition: edition);
+    _persistState();
+  }
+
+  void setUserExperienceMode(UserExperienceMode mode) {
+    state = state.copyWith(userExperienceMode: mode);
     _persistState();
   }
 
