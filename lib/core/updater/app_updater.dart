@@ -788,6 +788,7 @@ class AppUpdater {
     if (!await updateDir.exists()) await updateDir.create(recursive: true);
 
     final scriptFile = File(p.join(updateDir.path, 'catchme_updater.ps1'));
+    final logFile = File(p.join(updateDir.path, 'updater.log'));
     final stageDir = p.join(updateDir.path, 'stage_${DateTime.now().millisecondsSinceEpoch}');
 
     String psEscape(String val) => val.replaceAll("'", "''");
@@ -799,40 +800,88 @@ class AppUpdater {
 \$stageDir = '${psEscape(stageDir)}'
 \$appDir = '${psEscape(appDir)}'
 \$exeName = '${psEscape(exeName)}'
+\$logPath = '${psEscape(logFile.path)}'
+\$copyOk = \$false
+
+function Write-UpdateLog([string]\$msg) {
+  try {
+    \$ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    [System.IO.File]::AppendAllText(\$logPath, "[\$ts] \$msg`r`n", [System.Text.Encoding]::UTF8)
+  } catch {}
+}
+
+function Stop-CatchMeCore {
+  try {
+    Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | Where-Object {
+      \$_.Path -and \$_.Path.StartsWith(\$appDir, [System.StringComparison]::OrdinalIgnoreCase)
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+  } catch {}
+}
+
+Write-UpdateLog "Start Windows update: pid=\$targetPid zip=\$zipPath appDir=\$appDir"
 
 for (\$i = 0; \$i -lt 30; \$i++) {
   if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 500
 }
 if (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue) {
+  Write-UpdateLog "App process still alive after 15s, forcing termination"
   Stop-Process -Id \$targetPid -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 800
 }
 
-Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | Where-Object {
-  \$_.Path -and \$_.Path.StartsWith(\$appDir, [System.StringComparison]::OrdinalIgnoreCase)
-} | Stop-Process -Force -ErrorAction SilentlyContinue
+Stop-CatchMeCore
+Start-Sleep -Milliseconds 600
 
-if (Test-Path -LiteralPath \$stageDir) {
+try {
+  if (Test-Path -LiteralPath \$stageDir) {
+    Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Expand-Archive -LiteralPath \$zipPath -DestinationPath \$stageDir -Force
+
+  \$copySource = \$stageDir
+  \$innerExe = Get-ChildItem -LiteralPath \$stageDir -Filter \$exeName -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (\$innerExe) {
+    \$copySource = \$innerExe.DirectoryName
+  }
+
+  \$lastErr = \$null
+  for (\$attempt = 1; \$attempt -le 5; \$attempt++) {
+    try {
+      Copy-Item -Path (Join-Path \$copySource '*') -Destination \$appDir -Recurse -Force
+      \$copyOk = \$true
+      Write-UpdateLog "Package files replaced on attempt \$attempt"
+      break
+    } catch {
+      \$lastErr = \$_
+      Write-UpdateLog "Copy attempt \$attempt failed: \$_"
+      Stop-CatchMeCore
+      Start-Sleep -Milliseconds 1000
+    }
+  }
+  if (-not \$copyOk) {
+    throw \$lastErr
+  }
+} catch {
+  Write-UpdateLog "ERROR: Update failed - \$_"
+} finally {
+  if (\$copyOk) {
+    Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
+  }
   Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
+
+  \$targetExe = Join-Path \$appDir \$exeName
+  if (Test-Path -LiteralPath \$targetExe) {
+    Write-UpdateLog "Relaunching \$targetExe (copyOk=\$copyOk)"
+    try {
+      Start-Process -FilePath \$targetExe -WorkingDirectory \$appDir
+    } catch {
+      Write-UpdateLog "ERROR: Relaunch failed - \$_"
+    }
+  } else {
+    Write-UpdateLog "ERROR: Target executable missing: \$targetExe"
+  }
 }
-Expand-Archive -LiteralPath \$zipPath -DestinationPath \$stageDir -Force
-
-\$copySource = \$stageDir
-\$innerExe = Get-ChildItem -LiteralPath \$stageDir -Filter \$exeName -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-if (\$innerExe) {
-  \$copySource = \$innerExe.DirectoryName
-}
-
-Copy-Item -Path (Join-Path \$copySource '*') -Destination \$appDir -Recurse -Force
-
-\$targetExe = Join-Path \$appDir \$exeName
-if (Test-Path -LiteralPath \$targetExe) {
-  Start-Process -FilePath \$targetExe -WorkingDirectory \$appDir
-}
-
-Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
 ''';
 
     // 写入带 UTF-8 BOM 的脚本，保证 Windows PowerShell 5.1 正确识别中文路径
@@ -881,12 +930,19 @@ Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
     final parentDir = Directory(targetApp).parent.path;
 
     final scriptContent = '''#!/bin/sh
-set -e
 TARGET_PID=$pid
 ZIP_PATH=${shEscape(packageFile.path)}
 STAGE_DIR=${shEscape(stageDir)}
 TARGET_APP=${shEscape(targetApp)}
 PARENT_DIR=${shEscape(parentDir)}
+LOG_FILE="/tmp/catchme_updater.log"
+
+log_msg() {
+  echo "[\$(date '+%Y-%m-%d %H:%M:%S')] \$1" >> "\$LOG_FILE"
+}
+
+> "\$LOG_FILE"
+log_msg "Start macOS update: pid=\$TARGET_PID target=\$TARGET_APP zip=\$ZIP_PATH"
 
 i=0
 while [ \$i -lt 30 ]; do
@@ -896,20 +952,49 @@ while [ \$i -lt 30 ]; do
   sleep 0.5
   i=\$((i + 1))
 done
+if kill -0 "\$TARGET_PID" 2>/dev/null; then
+  log_msg "App still running after 15s, forcing SIGKILL"
+  kill -9 "\$TARGET_PID" 2>/dev/null || true
+  sleep 0.5
+fi
 
-rm -rf "\$STAGE_DIR"
+rm -rf "\$STAGE_DIR" 2>/dev/null || true
 mkdir -p "\$STAGE_DIR"
-ditto -xk "\$ZIP_PATH" "\$STAGE_DIR"
+if ! ditto -xk "\$ZIP_PATH" "\$STAGE_DIR" >> "\$LOG_FILE" 2>&1; then
+  log_msg "ERROR: ditto extract failed"
+  [ -e "\$TARGET_APP" ] && open "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
+  exit 1
+fi
 
 NEW_APP=\$(find "\$STAGE_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)
 if [ -n "\$NEW_APP" ] && [ -w "\$PARENT_DIR" ]; then
-  rm -rf "\$TARGET_APP"
-  ditto "\$NEW_APP" "\$TARGET_APP"
-  xattr -dr com.apple.quarantine "\$TARGET_APP" 2>/dev/null || true
-  open "\$TARGET_APP"
-  rm -rf "\$STAGE_DIR" "\$ZIP_PATH"
+  BACKUP_APP="\${TARGET_APP}.bak.\$\$"
+  rm -rf "\$BACKUP_APP" 2>/dev/null || true
+  if [ -e "\$TARGET_APP" ]; then
+    if ! mv "\$TARGET_APP" "\$BACKUP_APP" >> "\$LOG_FILE" 2>&1; then
+      log_msg "WARN: Could not move old bundle to backup, falling back to Finder"
+      open "\$STAGE_DIR" >> "\$LOG_FILE" 2>&1 || true
+      open "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
+      exit 1
+    fi
+  fi
+
+  if ditto "\$NEW_APP" "\$TARGET_APP" >> "\$LOG_FILE" 2>&1; then
+    log_msg "Replaced app bundle successfully"
+    xattr -dr com.apple.quarantine "\$TARGET_APP" 2>/dev/null || true
+    rm -rf "\$BACKUP_APP" "\$STAGE_DIR" "\$ZIP_PATH" 2>/dev/null || true
+    open "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
+  else
+    log_msg "ERROR: ditto install failed, restoring backup"
+    rm -rf "\$TARGET_APP" 2>/dev/null || true
+    [ -e "\$BACKUP_APP" ] && mv "\$BACKUP_APP" "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
+    open "\$STAGE_DIR" >> "\$LOG_FILE" 2>&1 || true
+    [ -e "\$TARGET_APP" ] && open "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
+  fi
 else
-  open "\$STAGE_DIR"
+  log_msg "Fallback: NEW_APP='\$NEW_APP' writable_parent=\$([ -w "\$PARENT_DIR" ] && echo yes || echo no)"
+  open "\$STAGE_DIR" >> "\$LOG_FILE" 2>&1 || true
+  [ -e "\$TARGET_APP" ] && open "\$TARGET_APP" >> "\$LOG_FILE" 2>&1 || true
 fi
 ''';
 
