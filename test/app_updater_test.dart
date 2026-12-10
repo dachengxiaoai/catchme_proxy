@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -153,6 +154,92 @@ void main() {
       } finally {
         if (downloaded != null && await downloaded.exists()) {
           await downloaded.delete();
+        }
+        await server.close(force: true);
+      }
+    });
+
+    test('downloadUpdatePackage 应支持基于已保存分片与元数据的断点续传', () async {
+      final payload = List<int>.generate(128 * 1024, (i) => (i * 7 + 13) & 0xff);
+      final expectedHash = sha256.convert(payload).toString();
+      final requestedRanges = <String>[];
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+        if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+          if (rangeHeader != 'bytes=0-0') {
+            requestedRanges.add(rangeHeader);
+          }
+          final parts = rangeHeader.substring('bytes='.length).split('-');
+          final start = int.parse(parts[0]);
+          final end = parts[1].isNotEmpty ? int.parse(parts[1]) : (payload.length - 1);
+          final slice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.headers.contentLength = slice.length;
+          req.response.add(slice);
+        } else {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentLength = payload.length;
+          req.response.add(payload);
+        }
+        await req.response.close();
+      });
+
+      final tempUpdateDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}catchme_proxy_update');
+      if (!await tempUpdateDir.exists()) {
+        await tempUpdateDir.create(recursive: true);
+      }
+      final basePath = '${tempUpdateDir.path}${Platform.pathSeparator}test_resume_pkg.bin';
+      final preSeededChunk0 = File('$basePath.part.0');
+      final preSeededChunk1 = File('$basePath.part.1');
+      final preSeededMeta = File('$basePath.meta.json');
+      final finalTarget = File(basePath);
+
+      try {
+        if (await finalTarget.exists()) await finalTarget.delete();
+        // 预先写入分片 0 的前 32KB 及断点元数据，模拟中途暂停/断网后的断点状态
+        await preSeededChunk0.writeAsBytes(payload.sublist(0, 32 * 1024), flush: true);
+        if (await preSeededChunk1.exists()) await preSeededChunk1.delete();
+        await preSeededMeta.writeAsString(
+          jsonEncode({
+            'totalBytes': payload.length,
+            'sha256': expectedHash,
+            'workerCount': 2,
+          }),
+          flush: true,
+        );
+
+        int? firstReportedBytes;
+        final downloaded = await AppUpdater.downloadUpdatePackage(
+          asset: PlatformAsset(
+            url: 'http://127.0.0.1:${server.port}/test_resume_pkg.bin',
+            fileName: 'test_resume_pkg.bin',
+            sha256: expectedHash,
+            size: payload.length,
+          ),
+          concurrency: 2,
+          minParallelBytes: 64 * 1024,
+          onProgress: (received, total) {
+            firstReportedBytes ??= received;
+          },
+        );
+
+        expect(firstReportedBytes, greaterThanOrEqualTo(32 * 1024));
+        expect(requestedRanges.contains('bytes=32768-65535'), isTrue);
+        expect(requestedRanges.contains('bytes=0-65535'), isFalse);
+        expect(await downloaded.readAsBytes(), payload);
+        expect(await preSeededMeta.exists(), isFalse);
+      } finally {
+        for (final f in [preSeededChunk0, preSeededChunk1, preSeededMeta, finalTarget]) {
+          if (await f.exists()) {
+            await f.delete();
+          }
         }
         await server.close(force: true);
       }

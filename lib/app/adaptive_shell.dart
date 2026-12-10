@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/models/proxy_models.dart';
 import '../core/state/app_controller.dart';
 import '../core/updater/app_updater.dart';
+import '../core/updater/update_task_controller.dart';
 import '../features/commercial_v2/store_v2_page.dart';
 import '../features/connections/connections_page.dart';
 import '../features/dashboard/dashboard_page.dart';
@@ -238,6 +239,7 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
   Widget build(BuildContext context) {
     final appState = ref.watch(appControllerProvider);
     final ctrl = ref.read(appControllerProvider.notifier);
+    final updateTask = ref.watch(updateTaskProvider);
     final palette = SkinPalette.of(appState.skin);
     final modeColor = _resolveModeColor(appState);
     final modeIcon = _resolveModeIcon(appState);
@@ -292,8 +294,10 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
           ),
         ),
         child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
+          child: Stack(
+            children: [
+              LayoutBuilder(
+                builder: (context, constraints) {
               final isDesktop = constraints.maxWidth >= 860;
               final double sidebarWidth = constraints.maxWidth >= 1080 ? 244 : 224;
               final double contentPadding = constraints.maxWidth >= 1120 ? 28 : 20;
@@ -731,6 +735,100 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
                 ],
               );
             },
+          ),
+              if (updateTask.activeCheckResult != null &&
+                  (updateTask.downloading ||
+                      updateTask.installing ||
+                      updateTask.downloadedFile != null))
+                Positioned(
+                  right: 18,
+                  bottom: MediaQuery.of(context).size.width >= 860 ? 18 : 88,
+                  child: _BackgroundUpdatePill(
+                    palette: palette,
+                    task: updateTask,
+                    onTap: () {
+                      UpdateDialog.show(
+                        context,
+                        palette: palette,
+                        checkResult: updateTask.activeCheckResult!,
+                        onShowToast: _showToast,
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BackgroundUpdatePill extends StatelessWidget {
+  final SkinPalette palette;
+  final UpdateTaskState task;
+  final VoidCallback onTap;
+
+  const _BackgroundUpdatePill({
+    required this.palette,
+    required this.task,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ver = task.activeCheckResult?.manifest?.version ?? '';
+    final pct = task.progress != null ? ' ${(task.progress! * 100).round()}%' : '';
+    final String label = task.installing
+        ? '正在安装更新...'
+        : (task.downloadedFile != null
+            ? 'v$ver 已下载 · 点击安装'
+            : '后台更新 v$ver$pct');
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: palette.surfaceSolid.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: palette.accentPrimary.withValues(alpha: 0.5)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (task.downloading || task.installing)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    value: task.installing ? null : task.progress,
+                    valueColor: AlwaysStoppedAnimation<Color>(palette.accentPrimary),
+                  ),
+                )
+              else
+                Icon(Icons.system_update_rounded, size: 15, color: palette.accentPrimary),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ],
           ),
         ),
       ),

@@ -436,7 +436,25 @@ class AppUpdater {
     }
   }
 
-  /// 支持 6 线程并行 Range 分片下载、单分片自动重试与流式 SHA-256 校验（不支持 Range 时无缝回退单线程）
+  static Future<String> _computeFileSha256(File file) async {
+    final digestOutput = _DigestAccumulator();
+    final hashSink = sha256.startChunkedConversion(digestOutput);
+    await for (final chunk in file.openRead()) {
+      hashSink.add(chunk);
+    }
+    hashSink.close();
+    return digestOutput.value?.toString().toLowerCase() ?? '';
+  }
+
+  static int? _parseTotalFromContentRange(String? contentRange) {
+    if (contentRange == null || contentRange.isEmpty) return null;
+    final slashIdx = contentRange.lastIndexOf('/');
+    if (slashIdx == -1) return null;
+    final total = int.tryParse(contentRange.substring(slashIdx + 1).trim());
+    return (total != null && total > 0) ? total : null;
+  }
+
+  /// 支持 6 线程并行 Range 分片断点续传、单分片自动重试与 SHA-256 校验（不支持 Range 时无缝回退单流续传）
   static Future<File> downloadUpdatePackage({
     required PlatformAsset asset,
     void Function(int received, int total)? onProgress,
@@ -449,9 +467,19 @@ class AppUpdater {
     final downloadDir = await _resolveDownloadDirectory();
     final finalFile = File(p.join(downloadDir.path, asset.fileName));
     final partFile = File('${finalFile.path}.part');
+    final metaFile = File('${finalFile.path}.meta.json');
 
-    if (await partFile.exists()) {
-      await partFile.delete();
+    // 若目标包已完整下载且校验通过，直接秒复用
+    if ((asset.size > 0 || asset.sha256.isNotEmpty) && await finalFile.exists()) {
+      final finalLen = await finalFile.length();
+      final sizeOk = asset.size <= 0 || finalLen == asset.size;
+      if (sizeOk) {
+        if (asset.sha256.isEmpty || (await _computeFileSha256(finalFile)) == asset.sha256.toLowerCase()) {
+          onProgress?.call(finalLen, finalLen);
+          return finalFile;
+        }
+      }
+      await finalFile.delete();
     }
 
     final initialUri = Uri.parse(asset.url);
@@ -464,7 +492,7 @@ class AppUpdater {
         : (resolvedUri: initialUri, totalBytes: asset.size, supportsRange: false);
 
     if (cancelToken?.cancelled == true) {
-      throw StateError('已取消下载');
+      throw StateError('已暂停下载');
     }
 
     if (client == null &&
@@ -476,6 +504,7 @@ class AppUpdater {
         totalBytes: probe.totalBytes,
         expectedSha256: asset.sha256,
         partFile: partFile,
+        metaFile: metaFile,
         finalFile: finalFile,
         concurrency: concurrency,
         localProxyPort: localProxyPort,
@@ -501,6 +530,7 @@ class AppUpdater {
     required int totalBytes,
     required String expectedSha256,
     required File partFile,
+    required File metaFile,
     required File finalFile,
     required int concurrency,
     int? localProxyPort,
@@ -520,7 +550,46 @@ class AppUpdater {
       ranges.add((index: i, start: start, end: end));
     }
 
+    // 校验断点续传元数据：版本/总大小/分片数变化时清理旧分片，否则保留断点继续下载
+    bool canResumeChunks = false;
+    if (await metaFile.exists()) {
+      try {
+        final meta = jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+        canResumeChunks = meta['totalBytes'] == totalBytes &&
+            (meta['sha256'] ?? '') == expectedSha256 &&
+            meta['workerCount'] == ranges.length;
+      } catch (_) {
+        canResumeChunks = false;
+      }
+    }
+    if (!canResumeChunks) {
+      for (final cf in chunkFiles) {
+        if (await cf.exists()) await cf.delete();
+      }
+      await metaFile.writeAsString(
+        jsonEncode({
+          'totalBytes': totalBytes,
+          'sha256': expectedSha256,
+          'workerCount': ranges.length,
+        }),
+        flush: true,
+      );
+    }
+
     final chunkReceived = List<int>.filled(ranges.length, 0);
+    for (final range in ranges) {
+      final cf = chunkFiles[range.index];
+      final expectedLen = range.end - range.start + 1;
+      if (await cf.exists()) {
+        final len = await cf.length();
+        if (len > 0 && len <= expectedLen) {
+          chunkReceived[range.index] = len;
+        } else {
+          await cf.delete();
+        }
+      }
+    }
+
     var lastEmitMs = 0;
 
     void emitProgress({bool force = false}) {
@@ -532,17 +601,28 @@ class AppUpdater {
       }
     }
 
+    if (chunkReceived.any((v) => v > 0)) {
+      emitProgress(force: true);
+    }
+
     Future<void> runChunkWorker(({int index, int start, int end}) range) async {
       final chunkFile = chunkFiles[range.index];
       final expectedLen = range.end - range.start + 1;
 
       for (var attempt = 0; attempt < 3; attempt++) {
         if (cancelToken?.cancelled == true) {
-          throw StateError('已取消下载');
+          throw StateError('已暂停下载');
         }
-        chunkReceived[range.index] = 0;
-        if (await chunkFile.exists()) {
+
+        var existingLen = await chunkFile.exists() ? await chunkFile.length() : 0;
+        if (existingLen > expectedLen) {
           await chunkFile.delete();
+          existingLen = 0;
+        }
+        chunkReceived[range.index] = existingLen;
+        if (existingLen == expectedLen) {
+          emitProgress();
+          return;
         }
 
         final chunkClient = IOClient(_createDartHttpClient(
@@ -551,18 +631,23 @@ class AppUpdater {
         ));
         IOSink? chunkSink;
         try {
+          final reqStart = range.start + existingLen;
           final req = http.Request('GET', resolvedUri)
             ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}'
-            ..headers['Range'] = 'bytes=${range.start}-${range.end}';
+            ..headers['Range'] = 'bytes=$reqStart-${range.end}';
           final streamed = await chunkClient.send(req).timeout(const Duration(seconds: 45));
           if (streamed.statusCode != 206 && streamed.statusCode != 200) {
             throw HttpException('分片下载失败: HTTP ${streamed.statusCode}');
           }
 
-          chunkSink = chunkFile.openWrite();
+          final bool appendMode = streamed.statusCode == 206 && existingLen > 0;
+          if (!appendMode) {
+            chunkReceived[range.index] = 0;
+          }
+          chunkSink = chunkFile.openWrite(mode: appendMode ? FileMode.append : FileMode.write);
           await for (final data in streamed.stream) {
             if (cancelToken?.cancelled == true) {
-              throw StateError('已取消下载');
+              throw StateError('已暂停下载');
             }
             chunkSink.add(data);
             chunkReceived[range.index] += data.length;
@@ -581,6 +666,7 @@ class AppUpdater {
           return;
         } catch (e) {
           try {
+            await chunkSink?.flush();
             await chunkSink?.close();
           } catch (_) {}
           if (cancelToken?.cancelled == true || attempt == 2) {
@@ -598,20 +684,20 @@ class AppUpdater {
       await Future.wait(ranges.map(runChunkWorker));
       emitProgress(force: true);
 
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
       mergeSink = partFile.openWrite();
       final digestOutput = _DigestAccumulator();
       final hashSink = sha256.startChunkedConversion(digestOutput);
 
       for (final chunkFile in chunkFiles) {
         if (cancelToken?.cancelled == true) {
-          throw StateError('已取消下载');
+          throw StateError('已暂停下载');
         }
         await for (final data in chunkFile.openRead()) {
           mergeSink.add(data);
           hashSink.add(data);
-        }
-        if (await chunkFile.exists()) {
-          await chunkFile.delete();
         }
       }
 
@@ -622,10 +708,19 @@ class AppUpdater {
 
       final actualSha256 = digestOutput.value?.toString().toLowerCase() ?? '';
       if (expectedSha256.isNotEmpty && actualSha256 != expectedSha256.toLowerCase()) {
+        // 校验失败属于文件损坏，清理所有分片与元数据重新下载
+        for (final cf in chunkFiles) {
+          if (await cf.exists()) await cf.delete();
+        }
+        if (await metaFile.exists()) await metaFile.delete();
         if (await partFile.exists()) await partFile.delete();
         throw StateError('安装包 SHA-256 校验未通过，文件可能损坏或被篡改');
       }
 
+      for (final cf in chunkFiles) {
+        if (await cf.exists()) await cf.delete();
+      }
+      if (await metaFile.exists()) await metaFile.delete();
       if (await finalFile.exists()) {
         await finalFile.delete();
       }
@@ -634,13 +729,7 @@ class AppUpdater {
       try {
         await mergeSink?.close();
       } catch (_) {}
-      for (final chunkFile in chunkFiles) {
-        if (await chunkFile.exists()) {
-          try {
-            await chunkFile.delete();
-          } catch (_) {}
-        }
-      }
+      // 注意：网络错误或用户暂停时保留 chunkFiles 和 metaFile，支持下次断点续传；仅清理未完成的合并文件
       if (await partFile.exists()) {
         try {
           await partFile.delete();
@@ -668,27 +757,55 @@ class AppUpdater {
         ));
     IOSink? fileSink;
     try {
+      var existingLen = await partFile.exists() ? await partFile.length() : 0;
+      if (asset.size > 0 && existingLen > asset.size) {
+        await partFile.delete();
+        existingLen = 0;
+      }
+
+      if (asset.size > 0 && existingLen == asset.size) {
+        if (asset.sha256.isEmpty || (await _computeFileSha256(partFile)) == asset.sha256.toLowerCase()) {
+          onProgress?.call(existingLen, existingLen);
+          if (await finalFile.exists()) await finalFile.delete();
+          return await partFile.rename(finalFile.path);
+        } else {
+          await partFile.delete();
+          existingLen = 0;
+        }
+      }
+
       final req = http.Request('GET', targetUri)
         ..headers['User-Agent'] = 'CatchMeProxy/${AppVersionInfo.currentVersion}';
+      if (existingLen > 0) {
+        req.headers['Range'] = 'bytes=$existingLen-';
+      }
+
       final streamed = await httpClient.send(req).timeout(const Duration(seconds: 45));
       if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
         throw HttpException('下载安装包失败: HTTP ${streamed.statusCode}');
       }
 
-      final totalBytes = streamed.contentLength ?? asset.size;
-      fileSink = partFile.openWrite();
-      final digestOutput = _DigestAccumulator();
-      final hashSink = sha256.startChunkedConversion(digestOutput);
+      final bool isResumed206 = streamed.statusCode == 206 && existingLen > 0;
+      var receivedBytes = isResumed206 ? existingLen : 0;
+      final totalBytes = isResumed206
+          ? (_parseTotalFromContentRange(streamed.headers['content-range']) ??
+              (asset.size > 0
+                  ? asset.size
+                  : (streamed.contentLength != null ? existingLen + streamed.contentLength! : -1)))
+          : (streamed.contentLength ?? asset.size);
 
-      var receivedBytes = 0;
+      if (isResumed206) {
+        onProgress?.call(receivedBytes, totalBytes);
+      }
+
+      fileSink = partFile.openWrite(mode: isResumed206 ? FileMode.append : FileMode.write);
       var lastEmitMs = 0;
 
       await for (final chunk in streamed.stream) {
         if (cancelToken?.cancelled == true) {
-          throw StateError('已取消下载');
+          throw StateError('已暂停下载');
         }
         fileSink.add(chunk);
-        hashSink.add(chunk);
         receivedBytes += chunk.length;
 
         final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -698,17 +815,18 @@ class AppUpdater {
         }
       }
 
-      hashSink.close();
       await fileSink.flush();
       await fileSink.close();
       fileSink = null;
 
       onProgress?.call(receivedBytes, totalBytes > 0 ? totalBytes : receivedBytes);
 
-      final actualSha256 = digestOutput.value?.toString().toLowerCase() ?? '';
-      if (asset.sha256.isNotEmpty && actualSha256 != asset.sha256.toLowerCase()) {
-        if (await partFile.exists()) await partFile.delete();
-        throw StateError('安装包 SHA-256 校验未通过，文件可能损坏或被篡改');
+      if (asset.sha256.isNotEmpty) {
+        final actualSha256 = await _computeFileSha256(partFile);
+        if (actualSha256 != asset.sha256.toLowerCase()) {
+          if (await partFile.exists()) await partFile.delete();
+          throw StateError('安装包 SHA-256 校验未通过，文件可能损坏或被篡改');
+        }
       }
 
       if (await finalFile.exists()) {
@@ -716,14 +834,11 @@ class AppUpdater {
       }
       return await partFile.rename(finalFile.path);
     } catch (_) {
+      // 网络中断或暂停时刷新并保留已写盘的 .part 文件，供下次断点续传
       try {
+        await fileSink?.flush();
         await fileSink?.close();
       } catch (_) {}
-      if (await partFile.exists()) {
-        try {
-          await partFile.delete();
-        } catch (_) {}
-      }
       rethrow;
     } finally {
       if (ownClient) {
