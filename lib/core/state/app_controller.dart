@@ -26,6 +26,7 @@ class ProxyAppState {
   final RoutingMode routingMode;
   final PerAppProxyMode perAppProxyMode;
   final bool fakeIpEnabled;
+  final bool preferIpv4Only;
   final bool blockAdsEnabled;
   final bool autoKillSwitchProtection;
   final bool allowLan;
@@ -78,6 +79,7 @@ class ProxyAppState {
     this.routingMode = RoutingMode.rule,
     this.perAppProxyMode = PerAppProxyMode.bypassCn,
     this.fakeIpEnabled = true,
+    this.preferIpv4Only = true,
     this.blockAdsEnabled = false,
     this.autoKillSwitchProtection = true,
     this.allowLan = false,
@@ -190,6 +192,7 @@ class ProxyAppState {
     RoutingMode? routingMode,
     PerAppProxyMode? perAppProxyMode,
     bool? fakeIpEnabled,
+    bool? preferIpv4Only,
     bool? blockAdsEnabled,
     bool? autoKillSwitchProtection,
     bool? allowLan,
@@ -241,6 +244,7 @@ class ProxyAppState {
       routingMode: routingMode ?? this.routingMode,
       perAppProxyMode: perAppProxyMode ?? this.perAppProxyMode,
       fakeIpEnabled: fakeIpEnabled ?? this.fakeIpEnabled,
+      preferIpv4Only: preferIpv4Only ?? this.preferIpv4Only,
       blockAdsEnabled: blockAdsEnabled ?? this.blockAdsEnabled,
       autoKillSwitchProtection: autoKillSwitchProtection ?? this.autoKillSwitchProtection,
       allowLan: allowLan ?? this.allowLan,
@@ -447,6 +451,7 @@ class AppController extends Notifier<ProxyAppState> {
       final savedNodeId = map['selected_node_id'] as String?;
       final savedNodeKey = map['selected_node_key'] as String?;
       final fakeIp = map['fake_ip_enabled'] is bool ? map['fake_ip_enabled'] as bool : state.fakeIpEnabled;
+      final preferIpv4Only = map['prefer_ipv4_only'] is bool ? map['prefer_ipv4_only'] as bool : true;
       final blockAds = map['block_ads_enabled'] is bool ? map['block_ads_enabled'] as bool : false;
       final savedCustomRulesRaw = map['custom_rules'] as List<dynamic>?;
       final loadedCustomRules = (savedCustomRulesRaw != null)
@@ -494,6 +499,7 @@ class AppController extends Notifier<ProxyAppState> {
         inboundMode: inboundMode,
         perAppProxyMode: perAppMode,
         fakeIpEnabled: fakeIp,
+        preferIpv4Only: preferIpv4Only,
         blockAdsEnabled: blockAds,
         customRules: loadedCustomRules,
         autoKillSwitchProtection: killSwitch,
@@ -608,6 +614,7 @@ class AppController extends Notifier<ProxyAppState> {
       'inbound_mode': state.inboundMode.name,
       'per_app_proxy_mode': state.perAppProxyMode.name,
       'fake_ip_enabled': state.fakeIpEnabled,
+      'prefer_ipv4_only': state.preferIpv4Only,
       'block_ads_enabled': state.blockAdsEnabled,
       'auto_kill_switch': state.autoKillSwitchProtection,
       'allow_lan': state.allowLan,
@@ -649,6 +656,7 @@ class AppController extends Notifier<ProxyAppState> {
       inboundMode: state.inboundMode,
       routingMode: state.routingMode,
       fakeIpEnabled: state.fakeIpEnabled,
+      preferIpv4Only: state.preferIpv4Only,
       allowLan: state.allowLan,
       blockAdsEnabled: state.blockAdsEnabled,
       mixedPort: state.mixedPort,
@@ -790,8 +798,8 @@ class AppController extends Notifier<ProxyAppState> {
           final liveConns = await _clashApi.fetchActiveConnections();
           state = state.copyWith(connections: liveConns);
         }
-        // 首次连接后第 1 秒以及之后每 12 秒自动刷新仪表盘实时延迟及自动优选命中节点
-        if (state.uptimeSeconds == 1 || state.uptimeSeconds % 12 == 0) {
+        // 首次连接后第 1 秒以及之后每 30 秒自动刷新仪表盘实时延迟及自动优选命中节点
+        if (state.uptimeSeconds == 1 || state.uptimeSeconds % 30 == 0) {
           unawaited(refreshLiveLatency());
           if (state.autoSelectLowestLatency) {
             unawaited(refreshAutoSelectedOutbound());
@@ -1831,6 +1839,18 @@ class AppController extends Notifier<ProxyAppState> {
     unawaited(_persistState());
   }
 
+  Future<String> updatePreferIpv4Only(bool enabled) async {
+    state = state.copyWith(preferIpv4Only: enabled);
+    await _persistState();
+    if (state.connected) {
+      await toggleConnection();
+      await toggleConnection();
+    }
+    return enabled
+        ? '已开启仅 IPv4 出口防风控，已避开机场脏 IPv6 出口'
+        : '已允许 IPv4/IPv6 双栈解析与路由';
+  }
+
   Future<String> updateBlockAds(bool enabled) async {
     state = state.copyWith(blockAdsEnabled: enabled);
     await _persistState();
@@ -1847,22 +1867,46 @@ class AppController extends Notifier<ProxyAppState> {
     required String matchType,
     required String pattern,
     required String action,
+    String? targetOutboundId,
+    String? targetOutboundName,
   }) async {
-    final trimmed = pattern.trim();
-    if (trimmed.isEmpty) return '匹配规则内容不能为空';
-    final rule = CustomRoutingRule(
-      id: 'rule_${DateTime.now().millisecondsSinceEpoch}',
-      matchType: matchType,
-      pattern: trimmed,
-      action: action,
-    );
-    state = state.copyWith(customRules: [rule, ...state.customRules]);
+    final parts = pattern
+        .split(RegExp(r'[,;\r\n]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '匹配规则内容不能为空';
+
+    final existingKeys = state.customRules.map((r) => '${r.matchType}|${r.pattern}').toSet();
+    final baseTs = DateTime.now().millisecondsSinceEpoch;
+    final List<CustomRoutingRule> newRules = [];
+    int idx = 0;
+    for (final p in parts) {
+      final key = '$matchType|$p';
+      if (existingKeys.add(key)) {
+        newRules.add(
+          CustomRoutingRule(
+            id: 'rule_${baseTs}_${idx++}',
+            matchType: matchType,
+            pattern: p,
+            action: action,
+            targetOutboundId: action == 'proxy' ? targetOutboundId : null,
+            targetOutboundName: action == 'proxy' ? targetOutboundName : null,
+          ),
+        );
+      }
+    }
+    if (newRules.isEmpty) return '所填规则已存在，无需重复添加';
+
+    state = state.copyWith(customRules: [...newRules, ...state.customRules]);
     await _persistState();
     if (state.connected) {
       await toggleConnection();
       await toggleConnection();
     }
-    return '已添加自定义规则：$trimmed';
+    return newRules.length == 1
+        ? '已添加自定义规则：${newRules.first.pattern}'
+        : '已批量添加 ${newRules.length} 条自定义规则';
   }
 
   Future<String> deleteCustomRule(String ruleId) async {

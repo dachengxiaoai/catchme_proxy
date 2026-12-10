@@ -308,6 +308,17 @@ class SettingsPage extends ConsumerWidget {
                 Divider(height: 1, color: palette.borderSubtle),
                 _SettingSwitchRow(
                   palette: palette,
+                  title: '仅 IPv4 出口防风控 (禁用脏 IPv6 · 推荐)',
+                  subtitle: '强制仅解析 IPv4 并关闭桌面 TUN IPv6 路由，避开机场滥用的 IPv6 出口段，减少 Google 人机验证',
+                  value: appState.preferIpv4Only,
+                  onChanged: (v) async {
+                    final msg = await ctrl.updatePreferIpv4Only(v);
+                    onShowToast(msg);
+                  },
+                ),
+                Divider(height: 1, color: palette.borderSubtle),
+                _SettingSwitchRow(
+                  palette: palette,
                   title: '广告与跟踪域名拦截 (geosite-ads · 默认关闭)',
                   subtitle: '拦截广告与统计回调域名；默认关闭以避免误杀 speedtest.cn 及 Gemini / Google 服务部分资源',
                   value: appState.blockAdsEnabled,
@@ -467,7 +478,7 @@ class SettingsPage extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: ElevatedButton.icon(
-                        onPressed: () => _showAddCustomRuleDialog(context, ctrl),
+                        onPressed: () => _showAddCustomRuleDialog(context, ctrl, appState),
                         icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
                         label: const Text(
                           '新增规则',
@@ -499,10 +510,25 @@ class SettingsPage extends ConsumerWidget {
                   )
                 else
                   ...appState.customRules.map((rule) {
+                    String? resolvedTargetName = rule.targetOutboundName;
+                    if (rule.action == 'proxy' && rule.targetOutboundId != null && rule.targetOutboundId!.isNotEmpty) {
+                      final matchedChain = appState.chains.where((c) => c.id == rule.targetOutboundId).firstOrNull;
+                      if (matchedChain != null) {
+                        resolvedTargetName = '⛓ ${matchedChain.name}';
+                      } else {
+                        final matchedNode = appState.realNodes.where((n) => n.id == rule.targetOutboundId).firstOrNull;
+                        if (matchedNode != null) {
+                          resolvedTargetName = matchedNode.name;
+                        }
+                      }
+                    }
+                    final proxyLabel = (resolvedTargetName != null && resolvedTargetName.isNotEmpty)
+                        ? '走 $resolvedTargetName'
+                        : '走代理';
                     final (label, color) = switch (rule.action) {
                       'direct' => ('直连', palette.success),
                       'block' => ('拦截', palette.danger),
-                      _ => ('走代理', palette.accentPrimary),
+                      _ => (proxyLabel, palette.accentPrimary),
                     };
                     final matchLabel = switch (rule.matchType) {
                       'domain_keyword' => '域名关键字',
@@ -572,10 +598,15 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  void _showAddCustomRuleDialog(BuildContext context, AppController ctrl) {
+  void _showAddCustomRuleDialog(BuildContext context, AppController ctrl, ProxyAppState appState) {
     String matchType = 'domain_suffix';
     String action = 'proxy';
+    String? targetOutboundId;
     final patternCtrl = TextEditingController();
+    final Map<String, String> outboundNameMap = {
+      for (final c in appState.chains) c.id: '⛓ ${c.name}',
+      for (final n in appState.realNodes) n.id: n.name,
+    };
 
     showDialog<void>(
       context: context,
@@ -587,7 +618,7 @@ class SettingsPage extends ConsumerWidget {
             side: BorderSide(color: palette.borderStrong),
           ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
+            constraints: const BoxConstraints(maxWidth: 460),
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
@@ -630,10 +661,12 @@ class SettingsPage extends ConsumerWidget {
                   const SizedBox(height: 12),
                   TextField(
                     controller: patternCtrl,
+                    maxLines: 2,
+                    minLines: 1,
                     style: TextStyle(fontSize: 12, color: palette.textPrimary),
                     decoration: InputDecoration(
-                      labelText: '匹配内容',
-                      hintText: '例如 gemini.com 或 speedtest.cn 或 1.2.3.0/24',
+                      labelText: '匹配内容（支持逗号分隔批量填入）',
+                      hintText: '例如 gemini.com 或 google.com, openai.com',
                       hintStyle: TextStyle(fontSize: 11, color: palette.textMuted),
                       labelStyle: TextStyle(fontSize: 12, color: palette.textMuted),
                       filled: true,
@@ -641,7 +674,27 @@ class SettingsPage extends ConsumerWidget {
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ActionChip(
+                      avatar: Icon(Icons.auto_awesome_rounded, size: 14, color: palette.accentPrimary),
+                      label: Text(
+                        '一键填入 Google / AI 域名',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: palette.accentPrimary),
+                      ),
+                      backgroundColor: palette.accentPrimary.withValues(alpha: 0.1),
+                      side: BorderSide(color: palette.accentPrimary.withValues(alpha: 0.3)),
+                      onPressed: () {
+                        setLocal(() {
+                          matchType = 'domain_suffix';
+                          action = 'proxy';
+                          patternCtrl.text = 'google.com, googleapis.com, gemini.google.com, openai.com, chatgpt.com';
+                        });
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
                     initialValue: action,
                     dropdownColor: palette.surfaceSolid,
@@ -667,9 +720,64 @@ class SettingsPage extends ConsumerWidget {
                       ),
                     ],
                     onChanged: (v) {
-                      if (v != null) setLocal(() => action = v);
+                      if (v != null) {
+                        setLocal(() {
+                          action = v;
+                          if (action != 'proxy') {
+                            targetOutboundId = null;
+                          }
+                        });
+                      }
                     },
                   ),
+                  if (action == 'proxy') ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: targetOutboundId,
+                      isExpanded: true,
+                      dropdownColor: palette.surfaceSolid,
+                      decoration: InputDecoration(
+                        labelText: '指定出口线路（仅走代理时可选）',
+                        labelStyle: TextStyle(fontSize: 12, color: palette.textMuted),
+                        filled: true,
+                        fillColor: palette.bgPrimary,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      items: [
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(
+                            '默认当前主代理 (PROXY)',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: palette.textPrimary),
+                          ),
+                        ),
+                        ...appState.chains.map(
+                          (c) => DropdownMenuItem<String?>(
+                            value: c.id,
+                            child: Text(
+                              '⛓ ${c.name}（链式落地）',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: palette.accentPrimary, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                        ...appState.realNodes.map(
+                          (n) => DropdownMenuItem<String?>(
+                            value: n.id,
+                            child: Text(
+                              n.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: palette.textPrimary),
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        setLocal(() => targetOutboundId = v);
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 18),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -696,6 +804,11 @@ class SettingsPage extends ConsumerWidget {
                               matchType: matchType,
                               pattern: pat,
                               action: action,
+                              targetOutboundId: action == 'proxy' ? targetOutboundId : null,
+                              targetOutboundName:
+                                  (action == 'proxy' && targetOutboundId != null)
+                                      ? outboundNameMap[targetOutboundId]
+                                      : null,
                             );
                             onShowToast(msg);
                           },

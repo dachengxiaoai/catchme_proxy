@@ -8,6 +8,7 @@ class CompilerOptions {
   final InboundMode inboundMode;
   final RoutingMode routingMode;
   final bool fakeIpEnabled;
+  final bool preferIpv4Only;
   final bool allowLan;
   final bool blockAdsEnabled;
   final int mixedPort;
@@ -29,6 +30,7 @@ class CompilerOptions {
     this.inboundMode = InboundMode.systemProxy,
     this.routingMode = RoutingMode.rule,
     this.fakeIpEnabled = true,
+    this.preferIpv4Only = true,
     this.allowLan = false,
     this.blockAdsEnabled = false,
     this.mixedPort = 7890,
@@ -206,8 +208,8 @@ class SingBoxConfigCompiler {
           'type': 'urltest',
           'tag': 'AUTO-LOWEST',
           'outbounds': autoLowestTags,
-          // 使用 Google gstatic 204 轻量端点，每 5 分钟自动选优切换最低延迟线路（避免频繁后台测速抢占大文件传输带宽）
-          'url': 'https://www.gstatic.com/generate_204',
+          // 使用非 Google 的 Apple Captive 轻量端点，避免后台定时测速高频请求 Google 域名触发风控
+          'url': 'http://captive.apple.com/hotspot-detect.html',
           'interval': '5m',
           'tolerance': 30,
           'idle_timeout': '30m',
@@ -217,8 +219,8 @@ class SingBoxConfigCompiler {
           'type': 'urltest',
           'tag': 'AUTO-BEST',
           'outbounds': nodeTags,
-          // 使用非 Cloudflare IP 的 Google gstatic 204 端点，完美兼容 Cloudflare Workers VLESS 节点
-          'url': 'https://www.gstatic.com/generate_204',
+          // 使用非 Cloudflare / 非 Google 的 Apple Captive 端点，兼容 Workers 节点且不消耗 Google IP 信誉
+          'url': 'http://captive.apple.com/hotspot-detect.html',
           'interval': '10m',
           'tolerance': 50,
           'idle_timeout': '30m',
@@ -227,7 +229,11 @@ class SingBoxConfigCompiler {
         ...chainOutbounds,
         {'type': 'direct', 'tag': 'DIRECT'},
       ],
-      'route': _buildRouteSection(options),
+      'route': _buildRouteSection(
+        options,
+        outboundIdToTag: {...tagMap, ...chainTagMap},
+        validOutbounds: allAvailablePool,
+      ),
       'experimental': {
         'cache_file': {
           'enabled': true,
@@ -265,7 +271,7 @@ class SingBoxConfigCompiler {
             'type': 'fakeip',
             'tag': 'dns-fakeip',
             'inet4_range': '198.18.0.0/15',
-            'inet6_range': 'fc00::/18',
+            if (!options.preferIpv4Only) 'inet6_range': 'fc00::/18',
           },
       ],
       'rules': [
@@ -312,13 +318,13 @@ class SingBoxConfigCompiler {
           },
         if (useFakeIp)
           {
-            'query_type': ['A', 'AAAA'],
+            'query_type': options.preferIpv4Only ? ['A'] : ['A', 'AAAA'],
             'server': 'dns-fakeip',
             'rewrite_ttl': 1,
           },
       ],
       'final': 'dns-remote',
-      'strategy': 'prefer_ipv4',
+      'strategy': options.preferIpv4Only ? 'ipv4_only' : 'prefer_ipv4',
       'independent_cache': true,
     };
   }
@@ -344,7 +350,8 @@ class SingBoxConfigCompiler {
         if (!options.isMacOsPlatform) 'interface_name': options.isMobilePlatform ? 'tun0' : 'CatchMeTun',
         'address': [
           '172.19.0.1/30',
-          if (!options.iosLowMemoryMode && !options.isMacOsPlatform) 'fdfe:dcba:9876::1/126',
+          if (!options.iosLowMemoryMode && !options.isMacOsPlatform && !options.preferIpv4Only)
+            'fdfe:dcba:9876::1/126',
         ],
         'mtu': options.iosLowMemoryMode ? 1400 : 1500,
         'auto_route': true,
@@ -366,7 +373,11 @@ class SingBoxConfigCompiler {
     'fe80::/10',
   ];
 
-  static Map<String, dynamic> _buildRouteSection(CompilerOptions options) {
+  static Map<String, dynamic> _buildRouteSection(
+    CompilerOptions options, {
+    Map<String, String> outboundIdToTag = const {},
+    Set<String> validOutbounds = const {},
+  }) {
     const String finalOutbound = 'PROXY';
 
     final List<Map<String, dynamic>> rules = [
@@ -389,10 +400,23 @@ class SingBoxConfigCompiler {
           cr.matchType: [cr.pattern],
           'action': 'reject',
         });
-      } else {
+      } else if (cr.action == 'direct') {
         rules.add({
           cr.matchType: [cr.pattern],
-          'outbound': cr.action == 'direct' ? 'DIRECT' : 'PROXY',
+          'outbound': 'DIRECT',
+        });
+      } else {
+        final targetTag =
+            (cr.targetOutboundId != null && cr.targetOutboundId!.isNotEmpty)
+                ? outboundIdToTag[cr.targetOutboundId!]
+                : null;
+        final resolvedOutbound =
+            (targetTag != null && validOutbounds.contains(targetTag))
+                ? targetTag
+                : 'PROXY';
+        rules.add({
+          cr.matchType: [cr.pattern],
+          'outbound': resolvedOutbound,
         });
       }
     }

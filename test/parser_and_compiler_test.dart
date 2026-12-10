@@ -581,6 +581,159 @@ proxies:
       final adsRuleSets = (adsRoute['rule_set'] as List).cast<Map<String, dynamic>>();
       expect(adsRuleSets.any((rs) => rs['tag'] == 'geosite-ads'), isTrue);
     });
+
+    test('AUTO-LOWEST 与 AUTO-BEST 应使用非 Google 的 Apple Captive 探测地址', () {
+      const node = ProxyNode(
+        id: 'n_url',
+        name: '新加坡专线',
+        regionCode: 'SG',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'sg.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'n_url',
+        options: const CompilerOptions(),
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
+      final autoBest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-BEST');
+      expect(autoLowest['url'], 'http://captive.apple.com/hotspot-detect.html');
+      expect(autoBest['url'], 'http://captive.apple.com/hotspot-detect.html');
+    });
+
+    test('preferIpv4Only 开关应正确控制 DNS 策略、Fake-IP 类型与桌面 TUN IPv6 地址', () {
+      const node = ProxyNode(
+        id: 'n_v4',
+        name: '日本节点',
+        regionCode: 'JP',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'jp.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+
+      final v4OnlyCfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'n_v4',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          fakeIpEnabled: true,
+          preferIpv4Only: true,
+        ),
+      );
+      final v4Dns = v4OnlyCfg['dns'] as Map<String, dynamic>;
+      expect(v4Dns['strategy'], 'ipv4_only');
+      final v4FakeServer = (v4Dns['servers'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((s) => s['tag'] == 'dns-fakeip');
+      expect(v4FakeServer.containsKey('inet6_range'), isFalse);
+      final v4FakeRule = (v4Dns['rules'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((r) => r['server'] == 'dns-fakeip' && r.containsKey('query_type'));
+      expect(v4FakeRule['query_type'], ['A']);
+      final v4Tun = (v4OnlyCfg['inbounds'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((i) => i['type'] == 'tun');
+      expect(v4Tun['address'], ['172.19.0.1/30']);
+
+      final dualCfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [node],
+        selectedNodeId: 'n_v4',
+        options: const CompilerOptions(
+          inboundMode: InboundMode.tun,
+          fakeIpEnabled: true,
+          preferIpv4Only: false,
+        ),
+      );
+      final dualDns = dualCfg['dns'] as Map<String, dynamic>;
+      expect(dualDns['strategy'], 'prefer_ipv4');
+      final dualFakeServer = (dualDns['servers'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((s) => s['tag'] == 'dns-fakeip');
+      expect(dualFakeServer['inet6_range'], 'fc00::/18');
+      final dualFakeRule = (dualDns['rules'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((r) => r['server'] == 'dns-fakeip' && r.containsKey('query_type'));
+      expect(dualFakeRule['query_type'], ['A', 'AAAA']);
+      final dualTun = (dualCfg['inbounds'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((i) => i['type'] == 'tun');
+      expect(dualTun['address'], ['172.19.0.1/30', 'fdfe:dcba:9876::1/126']);
+    });
+
+    test('自定义规则指定干净链式代理出口时应编译到对应 chain Tag，失效时安全回退 PROXY', () {
+      const front = ProxyNode(
+        id: 'front_hk',
+        name: '香港中转',
+        regionCode: 'HK',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'hk.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+      const land = ProxyNode(
+        id: 'land_us',
+        name: '美国住宅落地',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.50',
+        serverPort: 1080,
+      );
+      const chain = ProxyChain(
+        id: 'chain_clean',
+        name: '美国干净家宽',
+        frontNodeId: 'front_hk',
+        frontKey: '',
+        landingNodeId: 'land_us',
+        landingKey: '',
+      );
+      const googleRule = CustomRoutingRule(
+        id: 'r1',
+        matchType: 'domain_suffix',
+        pattern: 'google.com',
+        action: 'proxy',
+        targetOutboundId: 'chain_clean',
+        targetOutboundName: '⛓ 美国干净家宽',
+      );
+      const staleRule = CustomRoutingRule(
+        id: 'r2',
+        matchType: 'domain_suffix',
+        pattern: 'openai.com',
+        action: 'proxy',
+        targetOutboundId: 'deleted_node_id',
+        targetOutboundName: '已删节点',
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [front, land],
+        selectedNodeId: 'front_hk',
+        chains: const [chain],
+        options: const CompilerOptions(
+          customRules: [googleRule, staleRule],
+        ),
+      );
+      final routeRules = ((cfg['route'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
+      final matchedGoogle = routeRules.firstWhere(
+        (r) => (r['domain_suffix'] as List?)?.contains('google.com') ?? false,
+      );
+      expect(matchedGoogle['outbound'], '⛓ 美国干净家宽');
+
+      final matchedOpenai = routeRules.firstWhere(
+        (r) => (r['domain_suffix'] as List?)?.contains('openai.com') ?? false,
+      );
+      expect(matchedOpenai['outbound'], 'PROXY');
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {

@@ -631,12 +631,16 @@ class CustomRoutingRule {
   final String matchType; // domain_suffix, domain_keyword, ip_cidr, process_name
   final String pattern;
   final String action; // proxy, direct, block
+  final String? targetOutboundId; // action == 'proxy' 时可选指定的节点或链式代理 ID
+  final String? targetOutboundName; // 规则展示用出口名称（支持链式落地识别）
 
   const CustomRoutingRule({
     required this.id,
     required this.matchType,
     required this.pattern,
     required this.action,
+    this.targetOutboundId,
+    this.targetOutboundName,
   });
 
   Map<String, dynamic> toJson() => {
@@ -644,6 +648,10 @@ class CustomRoutingRule {
         'matchType': matchType,
         'pattern': pattern,
         'action': action,
+        if (targetOutboundId != null && targetOutboundId!.isNotEmpty)
+          'targetOutboundId': targetOutboundId,
+        if (targetOutboundName != null && targetOutboundName!.isNotEmpty)
+          'targetOutboundName': targetOutboundName,
       };
 
   factory CustomRoutingRule.fromJson(Map<String, dynamic> json) => CustomRoutingRule(
@@ -651,6 +659,12 @@ class CustomRoutingRule {
         matchType: json['matchType'] as String,
         pattern: json['pattern'] as String,
         action: json['action'] as String,
+        targetOutboundId: (json['targetOutboundId'] as String?)?.isNotEmpty == true
+            ? json['targetOutboundId'] as String
+            : null,
+        targetOutboundName: (json['targetOutboundName'] as String?)?.isNotEmpty == true
+            ? json['targetOutboundName'] as String
+            : null,
       );
 
   static String encodeList(List<CustomRoutingRule> rules) =>

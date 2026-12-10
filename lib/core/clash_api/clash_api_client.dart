@@ -79,10 +79,9 @@ class ClashApiClient {
   }
 
   static const List<String> defaultTestUrls = [
-    'https://www.gstatic.com/generate_204',
-    'http://cp.cloudflare.com/generate_204',
     'http://captive.apple.com/hotspot-detect.html',
-    'https://www.youtube.com/generate_204',
+    'http://cp.cloudflare.com/generate_204',
+    'https://www.gstatic.com/generate_204',
   ];
 
   /// 通过本机代理端口（127.0.0.1:mixedPort）直连探测真实网页首包延迟（绕开节点名转义问题并贴近真实上网体验）
@@ -117,7 +116,7 @@ class ClashApiClient {
   /// 单节点真连接 URL-Test 延迟测速 (返回毫秒数，超时失败返回 -1)
   Future<int> testNodeUrlDelay(
     String outboundTag, {
-    String testUrl = 'https://www.gstatic.com/generate_204',
+    String testUrl = 'http://captive.apple.com/hotspot-detect.html',
     int timeoutMs = 5500,
   }) async {
     try {
