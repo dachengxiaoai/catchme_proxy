@@ -22,8 +22,26 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
-  build-windows:
+  prepare-release:
+    name: Prepare GitHub Release (Bypass Artifact Quota)
     needs: test-dart-core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure Tag Release Exists
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "CatchMe Proxy $TAG" \
+              --generate-notes
+          fi
+
+  build-windows:
+    needs: [test-dart-core, prepare-release]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,13 +72,21 @@ jobs:
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" -OutFile "$releaseDir\cores\rules\geoip-cn.srs"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs" -OutFile "$releaseDir\cores\rules\geosite-category-ads-all.srs"
           Compress-Archive -Path "$releaseDir\*" -DestinationPath "CatchMeProxy-Windows-x64.zip" -Force
+      - name: Upload Windows Release Package Directly to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" "CatchMeProxy-Windows-x64.zip" --repo "${{ github.repository }}" --clobber
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: CatchMeProxy-Windows-x64
           path: CatchMeProxy-Windows-x64.zip
+          retention-days: 1
 
   build-macos-and-ios:
-    needs: test-dart-core
+    needs: [test-dart-core, prepare-release]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,17 +123,26 @@ jobs:
           mkdir -p Payload
           cp -r build/ios/iphoneos/Runner.app Payload/
           zip -r CatchMeProxy-iOS-Unsigned.ipa Payload
+      - name: Upload macOS & iOS Packages Directly to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" CatchMeProxy-macOS.zip CatchMeProxy-iOS-Unsigned.ipa --repo "${{ github.repository }}" --clobber
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: CatchMeProxy-macOS
           path: CatchMeProxy-macOS.zip
+          retention-days: 1
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: CatchMeProxy-iOS-Unsigned
           path: CatchMeProxy-iOS-Unsigned.ipa
+          retention-days: 1
 
   build-android:
-    needs: test-dart-core
+    needs: [test-dart-core, prepare-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -188,10 +223,17 @@ jobs:
           echo "=== 4. Verifying bundled Android artifacts ==="
           ls -lh android/app/libs/*.jar android/app/src/main/jniLibs/*/*.so assets/rules/*.srs
       - run: flutter build apk --release --split-per-abi --build-name=$APP_VERSION --dart-define=APP_VERSION=$APP_VERSION
+      - name: Upload Android APK Packages Directly to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" build/app/outputs/flutter-apk/*.apk --repo "${{ github.repository }}" --clobber
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: CatchMeProxy-Android-APK
           path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 1
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -201,9 +243,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
+      - name: Download Release Packages from Private Repo Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-artifacts
+          gh release download "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --dir release-artifacts \
+            --clobber
+          rm -f release-artifacts/latest.json
+          ls -lh release-artifacts
       - name: Generate latest.json Update Manifest
         env:
           PUBLIC_RELEASE_REPO: ${{ vars.PUBLIC_RELEASE_REPO || 'dachengxiaoai/catchme_proxy_releases' }}
@@ -290,12 +340,10 @@ jobs:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
           print("Generated latest.json:", json.dumps(manifest, ensure_ascii=False, indent=2))
           PY
-      - name: Create GitHub Release with All 4 Platform Packages (Private Repo)
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            release-artifacts/**/*
+      - name: Upload latest.json to Private Repo Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" release-artifacts/latest.json --repo "${{ github.repository }}" --clobber
       - name: Publish Release to Public Update Repo (Scheme A)
         env:
           PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
