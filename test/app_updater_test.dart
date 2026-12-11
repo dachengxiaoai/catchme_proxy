@@ -244,5 +244,44 @@ void main() {
         await server.close(force: true);
       }
     });
+
+    test('launchDetachedWindowsPowerShellScript 在 Windows 上应成功脱离父进程执行更新脚本', () async {
+      if (!Platform.isWindows) return;
+
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final psFile = File('${Directory.systemTemp.path}${Platform.pathSeparator}catchme_test_launch_$stamp.ps1');
+      final outFile = File('${Directory.systemTemp.path}${Platform.pathSeparator}catchme_test_launch_$stamp.out');
+      File? vbsFile;
+
+      try {
+        final escapedOut = outFile.path.replaceAll("'", "''");
+        await psFile.writeAsBytes(
+          [0xEF, 0xBB, 0xBF, ...utf8.encode("[System.IO.File]::WriteAllText('$escapedOut', 'DETACHED_LAUNCH_OK')\r\n")],
+          flush: true,
+        );
+
+        vbsFile = await AppUpdater.launchDetachedWindowsPowerShellScript(psFile);
+
+        var found = false;
+        for (var i = 0; i < 50; i++) {
+          if (await outFile.exists()) {
+            found = true;
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+
+        expect(found, isTrue);
+        expect((await outFile.readAsString()).trim(), 'DETACHED_LAUNCH_OK');
+      } finally {
+        for (final f in [psFile, outFile, if (vbsFile != null) vbsFile]) {
+          if (await f.exists()) {
+            try {
+              await f.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    });
   });
 }

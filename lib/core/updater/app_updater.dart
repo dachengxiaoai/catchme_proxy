@@ -892,6 +892,70 @@ class AppUpdater {
     );
   }
 
+  /// 通过 WScript.Shell (无黑框) 或 cmd start 启动独立的 PowerShell 更新脚本。
+  /// 注：Windows 上直接用 ProcessStartMode.detached 启动 powershell.exe 会因缺少控制台句柄而静默秒退。
+  static Future<File?> launchDetachedWindowsPowerShellScript(
+    File scriptFile, {
+    Directory? workDir,
+  }) async {
+    final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final psCandidate =
+        File('$systemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    final psExe =
+        await psCandidate.exists() ? psCandidate.path : 'powershell.exe';
+    final wscriptCandidate = File('$systemRoot\\System32\\wscript.exe');
+
+    String vbsEscape(String val) => val.replaceAll('"', '""');
+
+    if (await wscriptCandidate.exists()) {
+      final targetDir = workDir ?? scriptFile.parent;
+      final baseName = p.basenameWithoutExtension(scriptFile.path);
+      final vbsFile = File(p.join(targetDir.path, '${baseName}_launcher.vbs'));
+      final psCmd =
+          '"${vbsEscape(psExe)}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${vbsEscape(scriptFile.path)}"';
+      final vbsContent =
+          'Dim sh\r\nSet sh = CreateObject("WScript.Shell")\r\nsh.Run "${vbsEscape(psCmd)}", 0, False\r\n';
+      final utf16LeBom = <int>[0xFF, 0xFE];
+      for (final unit in vbsContent.codeUnits) {
+        utf16LeBom.add(unit & 0xFF);
+        utf16LeBom.add((unit >> 8) & 0xFF);
+      }
+      await vbsFile.writeAsBytes(utf16LeBom, flush: true);
+
+      try {
+        await Process.start(
+          wscriptCandidate.path,
+          ['//B', '//Nologo', vbsFile.path],
+          mode: ProcessStartMode.detached,
+        );
+        return vbsFile;
+      } catch (_) {}
+    }
+
+    final cmdCandidate = File('$systemRoot\\System32\\cmd.exe');
+    final cmdExe = await cmdCandidate.exists() ? cmdCandidate.path : 'cmd.exe';
+    await Process.start(
+      cmdExe,
+      [
+        '/c',
+        'start',
+        '""',
+        '/min',
+        psExe,
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        scriptFile.path,
+      ],
+      mode: ProcessStartMode.detached,
+    );
+    return null;
+  }
+
   static Future<UpdateInstallOutcome> _installWindowsZip({
     required File packageFile,
     required Future<void> Function() onBeforeAppExit,
@@ -903,6 +967,7 @@ class AppUpdater {
     if (!await updateDir.exists()) await updateDir.create(recursive: true);
 
     final scriptFile = File(p.join(updateDir.path, 'catchme_updater.ps1'));
+    final vbsLauncherPath = p.join(updateDir.path, 'catchme_updater_launcher.vbs');
     final logFile = File(p.join(updateDir.path, 'updater.log'));
     final stageDir = p.join(updateDir.path, 'stage_${DateTime.now().millisecondsSinceEpoch}');
 
@@ -916,6 +981,7 @@ class AppUpdater {
 \$appDir = '${psEscape(appDir)}'
 \$exeName = '${psEscape(exeName)}'
 \$logPath = '${psEscape(logFile.path)}'
+\$vbsPath = '${psEscape(vbsLauncherPath)}'
 \$copyOk = \$false
 
 function Write-UpdateLog([string]\$msg) {
@@ -927,9 +993,13 @@ function Write-UpdateLog([string]\$msg) {
 
 function Stop-CatchMeCore {
   try {
-    Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | Where-Object {
-      \$_.Path -and \$_.Path.StartsWith(\$appDir, [System.StringComparison]::OrdinalIgnoreCase)
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | ForEach-Object {
+      try {
+        if (\$_.Path -and \$_.Path.StartsWith(\$appDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+          Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
+        }
+      } catch {}
+    }
   } catch {}
 }
 
@@ -984,6 +1054,7 @@ try {
     Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
   }
   Remove-Item -LiteralPath \$stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath \$vbsPath -Force -ErrorAction SilentlyContinue
 
   \$targetExe = Join-Path \$appDir \$exeName
   if (Test-Path -LiteralPath \$targetExe) {
@@ -1005,14 +1076,11 @@ try {
 
     await onBeforeAppExit();
 
-    await Process.start(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile.path],
-      mode: ProcessStartMode.detached,
-    );
+    await launchDetachedWindowsPowerShellScript(scriptFile, workDir: updateDir);
 
     try {
       await _windowChannel.invokeMethod('exitApp');
+      Future<void>.delayed(const Duration(milliseconds: 250), () => exit(0));
     } catch (_) {
       exit(0);
     }
