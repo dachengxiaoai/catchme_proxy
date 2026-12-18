@@ -781,6 +781,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->engine()->ReloadSystemFonts();
       }
       break;
+    case WM_POWERBROADCAST:
+      if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+        if (window_channel_) {
+          window_channel_->InvokeMethod(
+              "onSystemWake",
+              std::make_unique<flutter::EncodableValue>(
+                  std::string("windows_power_resume")));
+        }
+      }
+      break;
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

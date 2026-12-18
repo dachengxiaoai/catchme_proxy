@@ -604,6 +604,8 @@ proxies:
       final autoLowest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-LOWEST');
       final autoBest = outbounds.firstWhere((o) => o['tag'] == 'AUTO-BEST');
       expect(autoLowest['url'], 'http://captive.apple.com/hotspot-detect.html');
+      expect(autoLowest['tolerance'], 80);
+      expect(autoLowest['interrupt_exist_connections'], isFalse);
       expect(autoBest['url'], 'http://captive.apple.com/hotspot-detect.html');
     });
 

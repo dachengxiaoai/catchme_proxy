@@ -211,7 +211,7 @@ class SingBoxConfigCompiler {
           // 使用非 Google 的 Apple Captive 轻量端点，避免后台定时测速高频请求 Google 域名触发风控
           'url': 'http://captive.apple.com/hotspot-detect.html',
           'interval': '5m',
-          'tolerance': 30,
+          'tolerance': 80,
           'idle_timeout': '30m',
           'interrupt_exist_connections': false,
         },

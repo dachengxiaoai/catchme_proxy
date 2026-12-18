@@ -55,7 +55,8 @@ class _AdaptiveProxyShellState extends ConsumerState<AdaptiveProxyShell> {
           unawaited(ref.read(appControllerProvider.notifier).setInboundMode(mode));
         }
       } else if (call.method == 'onSystemWake') {
-        unawaited(ref.read(appControllerProvider.notifier).handleSystemWake(source: 'macos_didWake'));
+        final source = (call.arguments as String?) ?? 'system_wake';
+        unawaited(ref.read(appControllerProvider.notifier).handleSystemWake(source: source));
       }
     });
     Future.delayed(const Duration(seconds: 3), _runAutoUpdateCheck);

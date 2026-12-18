@@ -15,8 +15,13 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
   private var inboundTunItem: NSMenuItem?
   private var allowTerminate = false
   private var wakeObserverRegistered = false
+  private var proxyActivityToken: NSObjectProtocol?
 
   deinit {
+    if let token = proxyActivityToken {
+      ProcessInfo.processInfo.endActivity(token)
+      proxyActivityToken = nil
+    }
     if wakeObserverRegistered {
       NSWorkspace.shared.notificationCenter.removeObserver(
         self,
@@ -69,6 +74,7 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
       case "exitApp":
         DispatchQueue.main.async {
           self.allowTerminate = true
+          self.updateAppNapAssertion(connected: false)
           if let item = self.statusItem {
             NSStatusBar.system.removeStatusItem(item)
             self.statusItem = nil
@@ -117,7 +123,21 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
 
   @objc private func handleSystemWake(_ notification: Notification) {
     DispatchQueue.main.async {
-      self.windowChannel?.invokeMethod("onSystemWake", arguments: nil)
+      self.windowChannel?.invokeMethod("onSystemWake", arguments: "macos_didWake")
+    }
+  }
+
+  private func updateAppNapAssertion(connected: Bool) {
+    if connected {
+      if proxyActivityToken == nil {
+        proxyActivityToken = ProcessInfo.processInfo.beginActivity(
+          options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+          reason: "Maintain active proxy telemetry and tunnel stability"
+        )
+      }
+    } else if let token = proxyActivityToken {
+      ProcessInfo.processInfo.endActivity(token)
+      proxyActivityToken = nil
     }
   }
 
@@ -199,6 +219,7 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     routingMode: String,
     inboundMode: String
   ) {
+    updateAppNapAssertion(connected: connected)
     let modeLabel: String
     let symbolName: String
     let modeColor: NSColor
