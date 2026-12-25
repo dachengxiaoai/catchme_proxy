@@ -249,9 +249,82 @@ class SingBoxConfigCompiler {
     };
   }
 
+  /// 规范化自定义规则匹配文本（域名类自动去除协议、路径、端口与前导通配符/点号并转小写）
+  static String normalizeRulePattern(String matchType, String rawPattern) {
+    var value = rawPattern.trim();
+    if (value.isEmpty) return '';
+    if (matchType == 'domain_suffix' ||
+        matchType == 'domain_keyword' ||
+        matchType == 'domain') {
+      value = value.toLowerCase();
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        final uri = Uri.tryParse(value);
+        if (uri != null && uri.host.isNotEmpty) {
+          value = uri.host.toLowerCase();
+        } else {
+          value = value.replaceFirst(RegExp(r'^https?://'), '');
+          value = value.split('/').first.split('?').first.split('#').first;
+          value = value.split(':').first;
+        }
+      } else if (matchType != 'domain_keyword') {
+        if (value.contains('/')) {
+          value = value.split('/').first;
+        }
+        if (value.contains('?')) {
+          value = value.split('?').first;
+        }
+        if (value.contains(':')) {
+          value = value.split(':').first;
+        }
+      }
+      while (value.startsWith('*.')) {
+        value = value.substring(2);
+      }
+      while (value.startsWith('.')) {
+        value = value.substring(1);
+      }
+      value = value.trim();
+    }
+    return value;
+  }
+
   static Map<String, dynamic> _buildDnsSection(CompilerOptions options) {
     // Android 上由 hev-socks5-tunnel 的 mapdns 在 TUN 层做 Fake-IP 映射，sing-box 内部不再重复启用 fakeip
     final bool useFakeIp = options.fakeIpEnabled && !options.isAndroidPlatform;
+    final List<Map<String, dynamic>> customDnsRules = [];
+    for (final cr in options.customRules) {
+      if (cr.matchType != 'domain_suffix' &&
+          cr.matchType != 'domain_keyword' &&
+          cr.matchType != 'domain') {
+        continue;
+      }
+      final normalized = normalizeRulePattern(cr.matchType, cr.pattern);
+      if (normalized.isEmpty) continue;
+      if (cr.action == 'block') {
+        customDnsRules.add({
+          cr.matchType: [normalized],
+          'action': 'reject',
+        });
+      } else if (cr.action == 'direct') {
+        customDnsRules.add({
+          cr.matchType: [normalized],
+          'server': 'dns-direct',
+        });
+      } else {
+        if (useFakeIp) {
+          customDnsRules.add({
+            cr.matchType: [normalized],
+            'query_type': options.preferIpv4Only ? ['A'] : ['A', 'AAAA'],
+            'server': 'dns-fakeip',
+            'rewrite_ttl': 1,
+          });
+        }
+        customDnsRules.add({
+          cr.matchType: [normalized],
+          'server': 'dns-remote',
+        });
+      }
+    }
     return {
       'servers': [
         {
@@ -275,6 +348,7 @@ class SingBoxConfigCompiler {
           },
       ],
       'rules': [
+        ...customDnsRules,
         {
           'clash_mode': 'direct',
           'server': 'dns-direct',
@@ -389,37 +463,48 @@ class SingBoxConfigCompiler {
         'ip_cidr': _privateIpCidrs,
         'outbound': 'DIRECT',
       },
-      {'clash_mode': 'direct', 'outbound': 'DIRECT'},
-      {'clash_mode': 'global', 'protocol': 'quic', 'action': 'reject'},
-      {'clash_mode': 'global', 'outbound': 'PROXY'},
     ];
 
+    // 用户自定义规则优先级高于 clash_mode (global/direct)，确保显式直连白名单/拦截/指定出口始终生效
     for (final cr in options.customRules) {
+      final normalized = normalizeRulePattern(cr.matchType, cr.pattern);
+      if (normalized.isEmpty) continue;
       if (cr.action == 'block') {
         rules.add({
-          cr.matchType: [cr.pattern],
+          cr.matchType: [normalized],
           'action': 'reject',
         });
       } else if (cr.action == 'direct') {
         rules.add({
-          cr.matchType: [cr.pattern],
+          cr.matchType: [normalized],
           'outbound': 'DIRECT',
         });
       } else {
-        final targetTag =
+        final idTag =
             (cr.targetOutboundId != null && cr.targetOutboundId!.isNotEmpty)
                 ? outboundIdToTag[cr.targetOutboundId!]
                 : null;
+        final nameTag = cr.targetOutboundName?.trim();
         final resolvedOutbound =
-            (targetTag != null && validOutbounds.contains(targetTag))
-                ? targetTag
-                : 'PROXY';
+            (idTag != null && validOutbounds.contains(idTag))
+                ? idTag
+                : (nameTag != null &&
+                        nameTag.isNotEmpty &&
+                        validOutbounds.contains(nameTag))
+                    ? nameTag
+                    : 'PROXY';
         rules.add({
-          cr.matchType: [cr.pattern],
+          cr.matchType: [normalized],
           'outbound': resolvedOutbound,
         });
       }
     }
+
+    rules.addAll([
+      {'clash_mode': 'direct', 'outbound': 'DIRECT'},
+      {'clash_mode': 'global', 'protocol': 'quic', 'action': 'reject'},
+      {'clash_mode': 'global', 'outbound': 'PROXY'},
+    ]);
 
     if (!options.isMobilePlatform &&
         options.perAppProxyMode == PerAppProxyMode.bypassCn &&

@@ -736,6 +736,120 @@ proxies:
       );
       expect(matchedOpenai['outbound'], 'PROXY');
     });
+
+    test('自定义规则应在 global/direct 模式下优先于 clash_mode，同步至 DNS 层并支持节点名称回退与输入清洗', () {
+      const node = ProxyNode(
+        id: 'new_us_id',
+        name: '美国专线',
+        regionCode: 'US',
+        protocol: ProxyProtocol.trojan,
+        protocolBadge: 'Trojan',
+        server: 'us.test.net',
+        serverPort: 443,
+        password: 'pw',
+        tlsEnabled: true,
+      );
+      const chain = ProxyChain(
+        id: 'new_chain_id',
+        name: '美国干净家宽',
+        frontNodeId: 'new_us_id',
+        frontKey: '',
+        landingNodeId: 'new_us_id',
+        landingKey: '',
+      );
+      const directRule = CustomRoutingRule(
+        id: 'r_dir',
+        matchType: 'domain_suffix',
+        pattern: 'https://Sub.Example.com/login',
+        action: 'direct',
+      );
+      const proxyCnRule = CustomRoutingRule(
+        id: 'r_prx',
+        matchType: 'domain_suffix',
+        pattern: '.test.cn',
+        action: 'proxy',
+        targetOutboundId: 'old_stale_id',
+        targetOutboundName: '美国专线',
+      );
+      const blockRule = CustomRoutingRule(
+        id: 'r_blk',
+        matchType: 'domain_keyword',
+        pattern: 'AdTracker',
+        action: 'block',
+      );
+      const ipRule = CustomRoutingRule(
+        id: 'r_ip',
+        matchType: 'ip_cidr',
+        pattern: '203.0.113.0/24',
+        action: 'direct',
+      );
+      const procRule = CustomRoutingRule(
+        id: 'r_proc',
+        matchType: 'process_name',
+        pattern: 'CustomApp.exe',
+        action: 'direct',
+      );
+
+      for (final mode in [RoutingMode.global, RoutingMode.direct]) {
+        final cfg = SingBoxConfigCompiler.compileMap(
+          nodes: const [node],
+          selectedNodeId: 'new_us_id',
+          chains: const [chain],
+          options: CompilerOptions(
+            routingMode: mode,
+            fakeIpEnabled: true,
+            customRules: const [directRule, proxyCnRule, blockRule, ipRule, procRule],
+          ),
+        );
+
+        final routeRules = ((cfg['route'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
+        final clashDirectIdx = routeRules.indexWhere((r) => r['clash_mode'] == 'direct');
+        final clashGlobalIdx = routeRules.indexWhere((r) => r['clash_mode'] == 'global');
+
+        final dirIdx = routeRules.indexWhere((r) => (r['domain_suffix'] as List?)?.contains('sub.example.com') ?? false);
+        final prxIdx = routeRules.indexWhere((r) => (r['domain_suffix'] as List?)?.contains('test.cn') ?? false);
+        final blkIdx = routeRules.indexWhere((r) => (r['domain_keyword'] as List?)?.contains('adtracker') ?? false);
+        final ipIdx = routeRules.indexWhere((r) => (r['ip_cidr'] as List?)?.contains('203.0.113.0/24') ?? false);
+
+        expect(dirIdx, greaterThanOrEqualTo(0));
+        expect(dirIdx, lessThan(clashDirectIdx));
+        expect(dirIdx, lessThan(clashGlobalIdx));
+        expect(prxIdx, lessThan(clashDirectIdx));
+        expect(routeRules[prxIdx]['outbound'], '美国专线');
+        expect(blkIdx, lessThan(clashDirectIdx));
+        expect(routeRules[blkIdx]['action'], 'reject');
+        expect(ipIdx, lessThan(clashDirectIdx));
+
+        final dnsRules = ((cfg['dns'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
+        final dnsClashDirectIdx = dnsRules.indexWhere((r) => r['clash_mode'] == 'direct');
+        final dnsCnIdx = dnsRules.indexWhere((r) => (r['domain_suffix'] as List?)?.contains('cn') ?? false);
+        final dnsDirIdx = dnsRules.indexWhere(
+          (r) => ((r['domain_suffix'] as List?)?.contains('sub.example.com') ?? false) && r['server'] == 'dns-direct',
+        );
+        final dnsPrxFakeIpIdx = dnsRules.indexWhere(
+          (r) => ((r['domain_suffix'] as List?)?.contains('test.cn') ?? false) && r['server'] == 'dns-fakeip',
+        );
+        final dnsPrxRemoteIdx = dnsRules.indexWhere(
+          (r) => ((r['domain_suffix'] as List?)?.contains('test.cn') ?? false) && r['server'] == 'dns-remote',
+        );
+        final dnsBlkIdx = dnsRules.indexWhere(
+          (r) => ((r['domain_keyword'] as List?)?.contains('adtracker') ?? false) && r['action'] == 'reject',
+        );
+
+        expect(dnsDirIdx, greaterThanOrEqualTo(0));
+        expect(dnsDirIdx, lessThan(dnsClashDirectIdx));
+        expect(dnsPrxFakeIpIdx, greaterThanOrEqualTo(0));
+        expect(dnsPrxFakeIpIdx, lessThan(dnsCnIdx));
+        expect(dnsPrxRemoteIdx, greaterThan(dnsPrxFakeIpIdx));
+        expect(dnsPrxRemoteIdx, lessThan(dnsCnIdx));
+        expect(dnsBlkIdx, greaterThanOrEqualTo(0));
+        expect(dnsBlkIdx, lessThan(dnsClashDirectIdx));
+        expect(dnsRules.any((r) => (r['ip_cidr'] as List?)?.contains('203.0.113.0/24') ?? false), isFalse);
+        expect(dnsRules.any((r) => (r['process_name'] as List?)?.contains('CustomApp.exe') ?? false), isFalse);
+      }
+
+      expect(SingBoxConfigCompiler.normalizeRulePattern('domain_suffix', '*.Foo.Bar.com:443/path'), 'foo.bar.com');
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {

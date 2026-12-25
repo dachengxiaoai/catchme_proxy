@@ -1874,7 +1874,7 @@ class AppController extends Notifier<ProxyAppState> {
   }) async {
     final parts = pattern
         .split(RegExp(r'[,;\r\n]+'))
-        .map((e) => e.trim())
+        .map((e) => SingBoxConfigCompiler.normalizeRulePattern(matchType, e))
         .where((e) => e.isNotEmpty)
         .toList();
     if (parts.isEmpty) return '匹配规则内容不能为空';
