@@ -612,6 +612,11 @@ class SingBoxConfigCompiler {
     };
   }
 
+  // sing-box 1.12.22 (Go 1.25) 底层已默认开启 TCP Keep-Alive，此处注入 connect_timeout 加快死连接故障切换
+  static const Map<String, dynamic> _tcpDialFields = {
+    'connect_timeout': '10s',
+  };
+
   static Map<String, dynamic> _compileSingleOutbound(ProxyNode n, String tag) {
     if (n.rawSingBoxOutbound != null) {
       final cloned = Map<String, dynamic>.from(n.rawSingBoxOutbound!);
@@ -636,6 +641,7 @@ class SingBoxConfigCompiler {
           if (n.tlsEnabled) 'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
           if (_hasTransport(n)) 'transport': _buildTransportObject(n),
           if (n.detourTag != null) 'detour': n.detourTag,
+          ..._tcpDialFields,
         };
 
       case ProxyProtocol.vmess:
@@ -649,6 +655,7 @@ class SingBoxConfigCompiler {
           'alter_id': n.alterId,
           if (n.tlsEnabled) 'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
           if (_hasTransport(n)) 'transport': _buildTransportObject(n),
+          ..._tcpDialFields,
         };
 
       case ProxyProtocol.hysteria2:
@@ -690,6 +697,7 @@ class SingBoxConfigCompiler {
           'password': n.password ?? '',
           'tls': _buildTlsObject(n, defaultAlpn: wsDefaultAlpn),
           if (_hasTransport(n)) 'transport': _buildTransportObject(n),
+          ..._tcpDialFields,
         };
 
       case ProxyProtocol.shadowsocks:
@@ -700,6 +708,7 @@ class SingBoxConfigCompiler {
           'server_port': n.serverPort,
           'method': n.method ?? '2022-blake3-aes-256-gcm',
           'password': n.password ?? '',
+          ..._tcpDialFields,
         };
 
       case ProxyProtocol.anytls:
@@ -710,6 +719,7 @@ class SingBoxConfigCompiler {
           'server_port': n.serverPort,
           'password': n.password ?? '',
           'tls': _buildTlsObject(n),
+          ..._tcpDialFields,
         };
 
       case ProxyProtocol.wireguard:
@@ -730,6 +740,7 @@ class SingBoxConfigCompiler {
           if (n.uuid != null && n.uuid!.isNotEmpty) 'username': n.uuid,
           if (n.password != null && n.password!.isNotEmpty) 'password': n.password,
           if (isHttp && n.tlsEnabled) 'tls': _buildTlsObject(n),
+          ..._tcpDialFields,
         };
     }
   }

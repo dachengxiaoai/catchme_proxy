@@ -850,6 +850,42 @@ proxies:
 
       expect(SingBoxConfigCompiler.normalizeRulePattern('domain_suffix', '*.Foo.Bar.com:443/path'), 'foo.bar.com');
     });
+
+    test('TCP 出站应统一注入 sing-box 1.12 兼容的 connect_timeout 参数', () {
+      const vless = ProxyNode(
+        id: 'n_vless_ka',
+        name: '首尔中转',
+        regionCode: 'KR',
+        protocol: ProxyProtocol.vless,
+        protocolBadge: 'VLESS',
+        server: 'kr.test.net',
+        serverPort: 443,
+        uuid: '12345678-1234-1234-1234-1234567890ab',
+        tlsEnabled: true,
+      );
+      const socks = ProxyNode(
+        id: 'n_socks_ka',
+        name: '华盛顿落地',
+        regionCode: 'US',
+        protocol: ProxyProtocol.socks,
+        protocolBadge: 'SOCKS5',
+        server: '203.0.113.10',
+        serverPort: 1080,
+      );
+
+      final cfg = SingBoxConfigCompiler.compileMap(
+        nodes: const [vless, socks],
+        selectedNodeId: 'n_vless_ka',
+        options: const CompilerOptions(),
+      );
+      final outbounds = (cfg['outbounds'] as List).cast<Map<String, dynamic>>();
+      final vlessOut = outbounds.firstWhere((o) => o['type'] == 'vless');
+      final socksOut = outbounds.firstWhere((o) => o['type'] == 'socks');
+      expect(vlessOut['connect_timeout'], '10s');
+      expect(socksOut['connect_timeout'], '10s');
+      expect(vlessOut.containsKey('tcp_keep_alive'), isFalse);
+      expect(socksOut.containsKey('tcp_keep_alive'), isFalse);
+    });
   });
 
   group('CoreEngineBridge 端口探测与日志清理测试', () {
