@@ -421,7 +421,7 @@ void FlutterWindow::UpdateTrayVisuals() {
           tray_inbound_mode_ == "tun" ? L"TUN" : L"系统代理";
       tip = L"你追我呀 · " + mode_label + L" (" + engine_label + L")";
       if (tray_show_speed_) {
-        tip += L"\n↓ " + FormatTooltipSpeed(tray_down_kb_) + L"  ↑ " +
+        tip += L"\n\u2193 " + FormatTooltipSpeed(tray_down_kb_) + L"  \u2191 " +
                FormatTooltipSpeed(tray_up_kb_);
       }
     }
@@ -592,9 +592,9 @@ void FlutterWindow::PaintSpeedOverlay(HWND overlay_hwnd) {
   // 实时上下行速率
   SelectObject(mem_dc, speed_font);
   const std::wstring down_text =
-      L"↓" + FormatCompactSpeed(tray_connected_ ? tray_down_kb_ : 0.0);
+      L"\u2193" + FormatCompactSpeed(tray_connected_ ? tray_down_kb_ : 0.0);
   const std::wstring up_text =
-      L"↑" + FormatCompactSpeed(tray_connected_ ? tray_up_kb_ : 0.0);
+      L"\u2191" + FormatCompactSpeed(tray_connected_ ? tray_up_kb_ : 0.0);
 
   const int split_x = MulDiv(128, dpi, 96);
   SetTextColor(mem_dc,
