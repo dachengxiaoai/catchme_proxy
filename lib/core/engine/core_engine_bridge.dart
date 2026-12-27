@@ -427,12 +427,18 @@ class CoreEngineBridge {
       bool exitedEarly = false;
       int? earlyExitCode;
 
-      proc.stdout.transform(utf8.decoder).listen((chunk) {
-        if (recentLogs.length < 2048) recentLogs.write(chunk);
-      });
-      proc.stderr.transform(utf8.decoder).listen((chunk) {
-        if (recentLogs.length < 2048) recentLogs.write(chunk);
-      });
+      proc.stdout.transform(const Utf8Decoder(allowMalformed: true)).listen(
+        (chunk) {
+          if (recentLogs.length < 2048) recentLogs.write(chunk);
+        },
+        onError: (_) {},
+      );
+      proc.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
+        (chunk) {
+          if (recentLogs.length < 2048) recentLogs.write(chunk);
+        },
+        onError: (_) {},
+      );
       unawaited(proc.exitCode.then((code) {
         exitedEarly = true;
         earlyExitCode = code;

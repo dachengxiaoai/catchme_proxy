@@ -298,6 +298,7 @@ class AppController extends Notifier<ProxyAppState> {
   StreamSubscription<({int upBytesPerSec, int downBytesPerSec})>? _wsTrafficSub;
   String _compiledAutoPoolSignature = '';
   bool _refreshingLiveLatency = false;
+  bool _fetchingConnections = false;
   int _consecutiveLiveLatencyFailures = 0;
   int _lastTraySpeedPushMs = 0;
   DateTime? _lastWakeRecoveryAt;
@@ -785,9 +786,16 @@ class AppController extends Notifier<ProxyAppState> {
       state = state.copyWith(uptimeSeconds: state.uptimeSeconds + 1);
 
       if (state.runningRealCore) {
-        if (state.uptimeSeconds % 2 == 0) {
-          final liveConns = await _clashApi.fetchActiveConnections();
-          state = state.copyWith(connections: liveConns);
+        if (state.uptimeSeconds % 4 == 0 && !_fetchingConnections) {
+          _fetchingConnections = true;
+          try {
+            final liveConns = await _clashApi.fetchActiveConnections();
+            if (state.connected) {
+              state = state.copyWith(connections: liveConns);
+            }
+          } finally {
+            _fetchingConnections = false;
+          }
         }
         // 首次连接后第 1 秒以及之后每 30 秒自动刷新仪表盘实时延迟及自动优选命中节点
         if (state.uptimeSeconds == 1 || state.uptimeSeconds % 30 == 0) {
@@ -811,12 +819,15 @@ class AppController extends Notifier<ProxyAppState> {
     final newUpHist = [...state.upHistory.skip(1), upKB];
 
     final activeId = state.selectedNodeId;
-    final updatedNodes = state.nodes.map((n) {
-      if (n.id == activeId) {
-        return n.copyWith(consumedBytes: n.consumedBytes + addDownBytes + addUpBytes);
-      }
-      return n;
-    }).toList();
+    final hasTraffic = addDownBytes > 0 || addUpBytes > 0;
+    final updatedNodes = (!hasTraffic || activeId == null)
+        ? state.nodes
+        : state.nodes.map((n) {
+            if (n.id == activeId) {
+              return n.copyWith(consumedBytes: n.consumedBytes + addDownBytes + addUpBytes);
+            }
+            return n;
+          }).toList();
 
     state = state.copyWith(
       downSpeedKB: downKB,

@@ -186,7 +186,7 @@ class SingBoxConfigCompiler {
 
     return {
       'log': {
-        'level': 'info',
+        'level': 'warn',
         'timestamp': true,
       },
       'dns': _buildDnsSection(options),

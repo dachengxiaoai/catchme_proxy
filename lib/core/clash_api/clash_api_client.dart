@@ -12,6 +12,8 @@ import '../models/proxy_models.dart';
 /// 3. 无感热切换节点而无需重启虚拟网卡 (PUT /proxies/PROXY)
 /// 4. 真连接端到端 HTTP 204 延迟测试 (GET /proxies/{tag}/delay)
 class ClashApiClient {
+  static final http.Client _httpClient = http.Client();
+
   final int port;
   final String secret;
 
@@ -32,13 +34,34 @@ class ClashApiClient {
   Stream<({int upBytesPerSec, int downBytesPerSec})> watchTraffic() {
     final uri = Uri.parse('$_wsBase/traffic?token=${Uri.encodeComponent(secret)}');
     final channel = WebSocketChannel.connect(uri);
-    return channel.stream.map((event) {
-      final data = jsonDecode(event.toString()) as Map<String, dynamic>;
-      return (
-        upBytesPerSec: (data['up'] as num?)?.toInt() ?? 0,
-        downBytesPerSec: (data['down'] as num?)?.toInt() ?? 0,
-      );
-    });
+    StreamSubscription<dynamic>? sub;
+    late final StreamController<({int upBytesPerSec, int downBytesPerSec})> controller;
+    controller = StreamController(
+      onListen: () {
+        sub = channel.stream.listen(
+          (event) {
+            try {
+              final data = jsonDecode(event.toString()) as Map<String, dynamic>;
+              controller.add((
+                upBytesPerSec: (data['up'] as num?)?.toInt() ?? 0,
+                downBytesPerSec: (data['down'] as num?)?.toInt() ?? 0,
+              ));
+            } catch (_) {}
+          },
+          onError: (Object err, StackTrace st) {
+            if (!controller.isClosed) controller.addError(err, st);
+          },
+          onDone: () {
+            if (!controller.isClosed) unawaited(controller.close());
+          },
+        );
+      },
+      onCancel: () async {
+        await sub?.cancel();
+        unawaited(channel.sink.close());
+      },
+    );
+    return controller.stream;
   }
 
   /// 热切换当前选中的代理节点
@@ -48,7 +71,7 @@ class ClashApiClient {
   }) async {
     try {
       final url = Uri.parse('$_httpBase/proxies/${Uri.encodeComponent(groupTag)}');
-      final res = await http
+      final res = await _httpClient
           .put(
             url,
             headers: _headers,
@@ -65,7 +88,7 @@ class ClashApiClient {
   Future<bool> updateRoutingMode(RoutingMode mode) async {
     try {
       final url = Uri.parse('$_httpBase/configs');
-      final res = await http
+      final res = await _httpClient
           .patch(
             url,
             headers: _headers,
@@ -124,7 +147,7 @@ class ClashApiClient {
         '$_httpBase/proxies/${Uri.encodeComponent(outboundTag)}/delay'
         '?url=${Uri.encodeComponent(testUrl)}&timeout=$timeoutMs',
       );
-      final res = await http.get(uri, headers: _headers).timeout(
+      final res = await _httpClient.get(uri, headers: _headers).timeout(
             Duration(milliseconds: timeoutMs + 500),
           );
       if (res.statusCode == 200) {
@@ -176,7 +199,7 @@ class ClashApiClient {
   Future<String?> fetchGroupCurrentOutbound(String groupTag) async {
     try {
       final url = Uri.parse('$_httpBase/proxies/${Uri.encodeComponent(groupTag)}');
-      final res = await http.get(url, headers: _headers).timeout(const Duration(seconds: 2));
+      final res = await _httpClient.get(url, headers: _headers).timeout(const Duration(seconds: 2));
       if (res.statusCode != 200) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       final now = (body['now'] ?? '').toString().trim();
@@ -189,7 +212,7 @@ class ClashApiClient {
   /// 拉取当前活跃连接列表
   Future<List<ActiveConnectionItem>> fetchActiveConnections() async {
     try {
-      final res = await http
+      final res = await _httpClient
           .get(Uri.parse('$_httpBase/connections'), headers: _headers)
           .timeout(const Duration(seconds: 2));
       if (res.statusCode != 200) return const [];
@@ -228,7 +251,7 @@ class ClashApiClient {
   /// 一键断开全部活跃长连接（切节点或切分流模式后清理旧隧道）
   Future<void> closeAllConnections() async {
     try {
-      await http
+      await _httpClient
           .delete(Uri.parse('$_httpBase/connections'), headers: _headers)
           .timeout(const Duration(seconds: 2));
     } catch (_) {}

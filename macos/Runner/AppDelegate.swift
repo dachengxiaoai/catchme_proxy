@@ -16,6 +16,15 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
   private var allowTerminate = false
   private var wakeObserverRegistered = false
   private var proxyActivityToken: NSObjectProtocol?
+  private var lastTrayStateKey: String = ""
+  private var lastTraySpeedTitle: String = ""
+  private lazy var traySpeedFont: NSFont = {
+    if #available(macOS 10.15, *) {
+      return NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    } else {
+      return NSFont.systemFont(ofSize: 11, weight: .medium)
+    }
+  }()
 
   deinit {
     if let token = proxyActivityToken {
@@ -220,68 +229,75 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     inboundMode: String
   ) {
     updateAppNapAssertion(connected: connected)
-    let modeLabel: String
-    let symbolName: String
-    let modeColor: NSColor
-    if !connected {
-      modeLabel = "待命"
-      symbolName = "bolt.slash.fill"
-      modeColor = NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 1.0)
-    } else if routingMode == "global" {
-      modeLabel = "全局代理"
-      symbolName = "globe"
-      modeColor = NSColor(srgbRed: 0.23, green: 0.51, blue: 0.96, alpha: 1.0)
-    } else if routingMode == "direct" {
-      modeLabel = "全局直连"
-      symbolName = "arrow.right.circle.fill"
-      modeColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
-    } else {
-      modeLabel = "智能规则"
-      symbolName = "bolt.fill"
-      modeColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 1.0)
-    }
-    let engineSuffix = connected ? (inboundMode == "tun" ? " · TUN" : " · 系统代理") : ""
-    statusMenuItem?.title = "你追我呀 Proxy · \(modeLabel)\(engineSuffix)"
-    toggleConnMenuItem?.title = connected ? "断开代理连接" : "开启代理连接"
-    routingRuleItem?.state = routingMode == "rule" ? .on : .off
-    routingGlobalItem?.state = routingMode == "global" ? .on : .off
-    routingDirectItem?.state = routingMode == "direct" ? .on : .off
-    inboundProxyItem?.state = inboundMode == "systemProxy" ? .on : .off
-    inboundTunItem?.state = inboundMode == "tun" ? .on : .off
-
     guard let button = statusItem?.button else { return }
-    if #available(macOS 11.0, *),
-       var img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CatchMe Proxy") {
-      if #available(macOS 12.0, *), connected {
-        let config = NSImage.SymbolConfiguration(paletteColors: [modeColor])
-        if let colored = img.withSymbolConfiguration(config) {
-          img = colored
-        }
-        img.isTemplate = false
+
+    let stateKey = "\(connected)|\(routingMode)|\(inboundMode)"
+    if stateKey != lastTrayStateKey {
+      lastTrayStateKey = stateKey
+      let modeLabel: String
+      let symbolName: String
+      let modeColor: NSColor
+      if !connected {
+        modeLabel = "待命"
+        symbolName = "bolt.slash.fill"
+        modeColor = NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 1.0)
+      } else if routingMode == "global" {
+        modeLabel = "全局代理"
+        symbolName = "globe"
+        modeColor = NSColor(srgbRed: 0.23, green: 0.51, blue: 0.96, alpha: 1.0)
+      } else if routingMode == "direct" {
+        modeLabel = "全局直连"
+        symbolName = "arrow.right.circle.fill"
+        modeColor = NSColor(srgbRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
       } else {
-        img.isTemplate = true
+        modeLabel = "智能规则"
+        symbolName = "bolt.fill"
+        modeColor = NSColor(srgbRed: 0.06, green: 0.73, blue: 0.51, alpha: 1.0)
       }
-      button.image = img
+      let engineSuffix = connected ? (inboundMode == "tun" ? " · TUN" : " · 系统代理") : ""
+      statusMenuItem?.title = "你追我呀 Proxy · \(modeLabel)\(engineSuffix)"
+      toggleConnMenuItem?.title = connected ? "断开代理连接" : "开启代理连接"
+      routingRuleItem?.state = routingMode == "rule" ? .on : .off
+      routingGlobalItem?.state = routingMode == "global" ? .on : .off
+      routingDirectItem?.state = routingMode == "direct" ? .on : .off
+      inboundProxyItem?.state = inboundMode == "systemProxy" ? .on : .off
+      inboundTunItem?.state = inboundMode == "tun" ? .on : .off
+
+      if #available(macOS 11.0, *),
+         var img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "CatchMe Proxy") {
+        if #available(macOS 12.0, *), connected {
+          let config = NSImage.SymbolConfiguration(paletteColors: [modeColor])
+          if let colored = img.withSymbolConfiguration(config) {
+            img = colored
+          }
+          img.isTemplate = false
+        } else {
+          img.isTemplate = true
+        }
+        button.image = img
+      }
     }
 
-    if connected && showSpeed {
-      let text = " ↓\(formatCompactSpeed(downKB)) ↑\(formatCompactSpeed(upKB))"
-      let font: NSFont
-      if #available(macOS 10.15, *) {
-        font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    let speedTitle = (connected && showSpeed)
+      ? " ↓\(formatCompactSpeed(downKB)) ↑\(formatCompactSpeed(upKB))"
+      : ""
+    if speedTitle != lastTraySpeedTitle {
+      lastTraySpeedTitle = speedTitle
+      if !speedTitle.isEmpty {
+        button.attributedTitle = NSAttributedString(
+          string: speedTitle,
+          attributes: [.font: traySpeedFont]
+        )
+        if #available(macOS 11.0, *), button.image != nil {
+          button.imagePosition = .imageLeading
+        }
       } else {
-        font = NSFont.systemFont(ofSize: 11, weight: .medium)
-      }
-      button.attributedTitle = NSAttributedString(string: text, attributes: [.font: font])
-      if #available(macOS 11.0, *), button.image != nil {
-        button.imagePosition = .imageLeading
-      }
-    } else {
-      button.attributedTitle = NSAttributedString(string: "")
-      if #available(macOS 11.0, *), button.image != nil {
-        button.imagePosition = .imageOnly
-      } else {
-        button.title = "⚡"
+        button.attributedTitle = NSAttributedString(string: "")
+        if #available(macOS 11.0, *), button.image != nil {
+          button.imagePosition = .imageOnly
+        } else {
+          button.title = "⚡"
+        }
       }
     }
   }
