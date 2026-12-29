@@ -287,8 +287,31 @@ class CoreEngineBridge {
         ]);
       } else if (Platform.isMacOS || Platform.isLinux) {
         await Process.run('pkill', ['-f', 'active_singbox_config.json']);
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await Process.run('pkill', ['-9', '-f', 'active_singbox_config.json']);
       }
     } catch (_) {}
+  }
+
+  /// 等待本地端口真正进入监听状态，避免内核尚未就绪或端口错位时盲目写入系统代理
+  static Future<bool> waitUntilPortListening(
+    int port, {
+    Duration timeout = const Duration(milliseconds: 2500),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      try {
+        final socket = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          port,
+          timeout: const Duration(milliseconds: 250),
+        );
+        socket.destroy();
+        return true;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    return false;
   }
 
   /// 启动桌面端内核前确保旧进程彻底退出、清理孤儿进程，并分配真正空闲的本地端口
@@ -473,6 +496,20 @@ class CoreEngineBridge {
       }
 
       if (inboundMode == InboundMode.systemProxy) {
+        final listening = await waitUntilPortListening(mixedPort);
+        if (!listening) {
+          try {
+            proc.kill(ProcessSignal.sigkill);
+          } catch (_) {}
+          _desktopProcess = null;
+          await _clearDesktopSystemProxy();
+          await _clearMacOsTunDns();
+          return EngineStartResult(
+            success: false,
+            runningRealCore: false,
+            message: '代理端口 127.0.0.1:$mixedPort 启动超时未就绪，请重试',
+          );
+        }
         await _clearMacOsTunDns();
         await _applyDesktopSystemProxy(mixedPort);
         _systemProxyApplied = true;
@@ -539,19 +576,22 @@ class CoreEngineBridge {
       );
       _notifyWindowsProxyChanged();
     } else if (Platform.isMacOS) {
-      await Process.run('networksetup', ['-setwebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
-      await Process.run('networksetup', ['-setsecurewebproxy', 'Wi-Fi', '127.0.0.1', '$port']);
-      await Process.run('networksetup', ['-setsocksfirewallproxy', 'Wi-Fi', '127.0.0.1', '$port']);
-      await Process.run('networksetup', [
-        '-setproxybypassdomains',
-        'Wi-Fi',
-        '127.0.0.1',
-        'localhost',
-        '*.local',
-        '10.0.0.0/8',
-        '172.16.0.0/12',
-        '192.168.0.0/16',
-      ]);
+      final services = await _listMacOsEnabledNetworkServices();
+      for (final svc in services) {
+        await Process.run('networksetup', ['-setwebproxy', svc, '127.0.0.1', '$port']);
+        await Process.run('networksetup', ['-setsecurewebproxy', svc, '127.0.0.1', '$port']);
+        await Process.run('networksetup', ['-setsocksfirewallproxy', svc, '127.0.0.1', '$port']);
+        await Process.run('networksetup', [
+          '-setproxybypassdomains',
+          svc,
+          '127.0.0.1',
+          'localhost',
+          '*.local',
+          '10.0.0.0/8',
+          '172.16.0.0/12',
+          '192.168.0.0/16',
+        ]);
+      }
     }
   }
 
@@ -561,10 +601,29 @@ class CoreEngineBridge {
       await Process.run('reg', ['add', regPath, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f']);
       _notifyWindowsProxyChanged();
     } else if (Platform.isMacOS) {
-      await Process.run('networksetup', ['-setwebproxystate', 'Wi-Fi', 'off']);
-      await Process.run('networksetup', ['-setsecurewebproxystate', 'Wi-Fi', 'off']);
-      await Process.run('networksetup', ['-setsocksfirewallproxystate', 'Wi-Fi', 'off']);
+      final services = await _listMacOsEnabledNetworkServices();
+      for (final svc in services) {
+        await Process.run('networksetup', ['-setwebproxystate', svc, 'off']);
+        await Process.run('networksetup', ['-setsecurewebproxystate', svc, 'off']);
+        await Process.run('networksetup', ['-setsocksfirewallproxystate', svc, 'off']);
+      }
     }
+  }
+
+  Future<List<String>> _listMacOsEnabledNetworkServices() async {
+    try {
+      final res = await Process.run('networksetup', ['-listallnetworkservices']);
+      if (res.exitCode == 0) {
+        final lines = res.stdout
+            .toString()
+            .split(RegExp(r'\r?\n'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty && !e.startsWith('*') && !e.toLowerCase().startsWith('an asterisk'))
+            .toList();
+        if (lines.isNotEmpty) return lines;
+      }
+    } catch (_) {}
+    return const ['Wi-Fi'];
   }
 
   /// 通知 Windows WinINet 立即刷新系统代理设置，避免浏览器或系统组件延迟生效
@@ -581,20 +640,26 @@ class CoreEngineBridge {
     } catch (_) {}
   }
 
-  /// macOS TUN 模式下将 Wi-Fi DNS 指向 TUN 内网网段 172.19.0.2，确保系统 DNS 强制进入 utunX 命中 hijack-dns / Fake-IP
+  /// macOS TUN 模式下将活跃网络服务的 DNS 指向 TUN 内网网段 172.19.0.2，确保系统 DNS 强制进入 utunX 命中 hijack-dns / Fake-IP
   Future<void> _applyMacOsTunDns() async {
     if (!Platform.isMacOS) return;
     try {
-      await Process.run('networksetup', ['-setdnsservers', 'Wi-Fi', '172.19.0.2']);
+      final services = await _listMacOsEnabledNetworkServices();
+      for (final svc in services) {
+        await Process.run('networksetup', ['-setdnsservers', svc, '172.19.0.2']);
+      }
       _macOsTunDnsApplied = true;
     } catch (_) {}
   }
 
-  /// 退出 macOS TUN 模式后还原 Wi-Fi 默认 DHCP DNS
+  /// 退出 macOS TUN 模式后还原活跃网络服务的默认 DHCP DNS
   Future<void> _clearMacOsTunDns() async {
     if (!Platform.isMacOS || !_macOsTunDnsApplied) return;
     try {
-      await Process.run('networksetup', ['-setdnsservers', 'Wi-Fi', 'Empty']);
+      final services = await _listMacOsEnabledNetworkServices();
+      for (final svc in services) {
+        await Process.run('networksetup', ['-setdnsservers', svc, 'Empty']);
+      }
     } catch (_) {}
     _macOsTunDnsApplied = false;
   }

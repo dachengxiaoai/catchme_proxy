@@ -910,6 +910,30 @@ proxies:
       }
     });
 
+    test('waitUntilPortListening 应准确区分已监听端口与未监听端口', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0, shared: false);
+      final listeningPort = server.port;
+      try {
+        expect(
+          await CoreEngineBridge.waitUntilPortListening(
+            listeningPort,
+            timeout: const Duration(milliseconds: 500),
+          ),
+          isTrue,
+        );
+      } finally {
+        await server.close();
+      }
+
+      expect(
+        await CoreEngineBridge.waitUntilPortListening(
+          listeningPort,
+          timeout: const Duration(milliseconds: 300),
+        ),
+        isFalse,
+      );
+    });
+
     test('macOS TUN setuid 权限校验与 AppleScript 转义应正确解析', () {
       expect(CoreEngineBridge.isMacOsStatRootSetuid('0 104755'), isTrue);
       expect(CoreEngineBridge.isMacOsStatRootSetuid('0 104555'), isTrue);

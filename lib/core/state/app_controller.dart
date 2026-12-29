@@ -886,6 +886,15 @@ class AppController extends Notifier<ProxyAppState> {
       if (realNodes.isEmpty) return;
 
       _stopTelemetryLoop();
+      final ports = await _engine.prepareDesktopPorts(
+        preferredMixedPort: state.mixedPort,
+        preferredApiPort: _clashApi.port,
+      );
+      _clashApi = ClashApiClient(port: ports.apiPort);
+      if (ports.mixedPort != state.mixedPort) {
+        state = state.copyWith(mixedPort: ports.mixedPort);
+      }
+
       _compiledAutoPoolSignature = _computeAutoPoolSignature();
       final compiledJson = SingBoxConfigCompiler.compileJsonString(
         nodes: realNodes,
@@ -894,11 +903,10 @@ class AppController extends Notifier<ProxyAppState> {
         chains: state.chains,
       );
 
-      await _engine.stop();
       final res = await _engine.start(
         compiledSingBoxJson: compiledJson,
         inboundMode: state.inboundMode,
-        mixedPort: state.mixedPort,
+        mixedPort: ports.mixedPort,
         perAppMode: state.perAppProxyMode,
       );
 
